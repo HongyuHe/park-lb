@@ -1,0 +1,248 @@
+from __future__ import annotations
+
+import argparse
+import os
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.optim as optim
+
+from load_balance_env import LoadBalanceTorchEnv
+
+
+class ActorCritic(nn.Module):
+    def __init__(self, obs_dim: int, act_dim: int, hidden: int = 128):
+        super().__init__()
+        self.body = nn.Sequential(
+            nn.Linear(obs_dim, hidden),
+            nn.Tanh(),
+            nn.Linear(hidden, hidden),
+            nn.Tanh(),
+        )
+        self.pi = nn.Linear(hidden, act_dim)
+        self.v = nn.Linear(hidden, 1)
+
+    def forward(self, obs: torch.Tensor):
+        z = self.body(obs)
+        logits = self.pi(z)
+        value = self.v(z).squeeze(-1)
+        return logits, value
+
+
+@dataclass
+class RolloutBatch:
+    obs: torch.Tensor
+    act: torch.Tensor
+    logp: torch.Tensor
+    ret: torch.Tensor
+    adv: torch.Tensor
+
+
+def discounted_cumsum(x: np.ndarray, gamma: float) -> np.ndarray:
+    y = np.zeros_like(x, dtype=np.float64)
+    run = 0.0
+    for i in reversed(range(len(x))):
+        run = x[i] + gamma * run
+        y[i] = run
+    return y
+
+
+def collect_rollout(env: LoadBalanceTorchEnv, model: ActorCritic, device: torch.device, steps: int, gamma: float, lam: float) -> RolloutBatch:
+    obs_buf = []
+    act_buf = []
+    logp_buf = []
+    rew_buf = []
+    val_buf = []
+    done_buf = []
+
+    obs, _ = env.reset()
+    for _ in range(steps):
+        obs_t = torch.as_tensor(obs, dtype=torch.float32, device=device).unsqueeze(0)
+        with torch.no_grad():
+            logits, value = model(obs_t)
+            dist = torch.distributions.Categorical(logits=logits)
+            act = dist.sample()
+            logp = dist.log_prob(act)
+
+        next_obs, rew, term, trunc, _info = env.step(int(act.item()))
+        done = bool(term or trunc)
+
+        obs_buf.append(obs.copy())
+        act_buf.append(int(act.item()))
+        logp_buf.append(float(logp.item()))
+        rew_buf.append(float(rew))
+        val_buf.append(float(value.item()))
+        done_buf.append(done)
+
+        obs = next_obs
+        if done:
+            obs, _ = env.reset()
+
+    # bootstrap for GAE
+    with torch.no_grad():
+        obs_t = torch.as_tensor(obs, dtype=torch.float32, device=device).unsqueeze(0)
+        _logits, last_v = model(obs_t)
+        last_v = float(last_v.item())
+
+    rews = np.asarray(rew_buf, dtype=np.float64)
+    vals = np.asarray(val_buf + [last_v], dtype=np.float64)
+    dones = np.asarray(done_buf, dtype=np.float64)
+
+    deltas = rews + gamma * vals[1:] * (1.0 - dones) - vals[:-1]
+    adv = discounted_cumsum(deltas, gamma * lam)
+    ret = adv + vals[:-1]
+
+    adv = (adv - adv.mean()) / (adv.std() + 1e-8)
+
+    return RolloutBatch(
+        obs=torch.as_tensor(np.asarray(obs_buf), dtype=torch.float32, device=device),
+        act=torch.as_tensor(np.asarray(act_buf), dtype=torch.int64, device=device),
+        logp=torch.as_tensor(np.asarray(logp_buf), dtype=torch.float32, device=device),
+        ret=torch.as_tensor(ret, dtype=torch.float32, device=device),
+        adv=torch.as_tensor(adv, dtype=torch.float32, device=device),
+    )
+
+
+def evaluate(env_cfg: dict, model: ActorCritic, device: torch.device, episodes: int = 5) -> tuple[float, float]:
+    scores = []
+    per_job_scores = []
+    for _ in range(episodes):
+        env = LoadBalanceTorchEnv(**env_cfg)
+        obs, _ = env.reset()
+        done = False
+        total = 0.0
+        last_info = {}
+        while not done:
+            obs_t = torch.as_tensor(obs, dtype=torch.float32, device=device).unsqueeze(0)
+            with torch.no_grad():
+                logits, _v = model(obs_t)
+                act = int(torch.argmax(logits, dim=-1).item())
+            obs, rew, term, trunc, info = env.step(act)
+            total += float(rew)
+            last_info = info
+            done = bool(term or trunc)
+        num_jobs = int(last_info.get("num_finished_jobs", 0))
+        scores.append(total)
+        per_job_scores.append(total / max(1, num_jobs))
+        env.close()
+    return float(np.mean(scores)), float(np.mean(per_job_scores))
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Torch PPO for Park load-balance task")
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--num-servers", type=int, default=10)
+    p.add_argument("--num-stream-jobs", type=int, default=1000)
+    p.add_argument("--job-size-pareto-shape", type=float, default=1.5)
+    p.add_argument("--job-size-pareto-scale", type=float, default=100.0)
+    p.add_argument("--job-interval", type=float, default=55.0)
+    p.add_argument("--obs-high", type=float, default=500000.0)
+    p.add_argument("--workload-trace-dir", type=str, default=None)
+    p.add_argument("--workload-trace-path", type=str, default=None)
+    p.add_argument("--trace-select-mode", type=str, default="random", choices=["random", "round_robin"])
+
+    p.add_argument("--total-iters", type=int, default=200)
+    p.add_argument("--rollout-steps", type=int, default=4096)
+    p.add_argument("--ppo-epochs", type=int, default=10)
+    p.add_argument("--mini-batch", type=int, default=512)
+    p.add_argument("--gamma", type=float, default=0.99)
+    p.add_argument("--gae-lambda", type=float, default=0.95)
+    p.add_argument("--clip", type=float, default=0.2)
+    p.add_argument("--vf-coef", type=float, default=0.5)
+    p.add_argument("--ent-coef", type=float, default=0.01)
+    p.add_argument("--lr", type=float, default=3e-4)
+    p.add_argument("--hidden", type=int, default=128)
+    p.add_argument("--eval-every", type=int, default=10)
+    p.add_argument("--eval-episodes", type=int, default=5)
+    p.add_argument("--save-dir", type=str, default="runs/ppo_lb_torch")
+    args = p.parse_args()
+
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+
+    env_cfg = dict(
+        num_servers=int(args.num_servers),
+        num_stream_jobs=int(args.num_stream_jobs),
+        job_size_pareto_shape=float(args.job_size_pareto_shape),
+        job_size_pareto_scale=float(args.job_size_pareto_scale),
+        job_interval=float(args.job_interval),
+        obs_high=float(args.obs_high),
+        seed=int(args.seed),
+        workload_trace_dir=args.workload_trace_dir,
+        workload_trace_path=args.workload_trace_path,
+        trace_select_mode=args.trace_select_mode,
+    )
+
+    env = LoadBalanceTorchEnv(**env_cfg)
+    obs_dim = int(env.observation_space.shape[0])
+    act_dim = int(env.action_space.n)
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = ActorCritic(obs_dim, act_dim, hidden=int(args.hidden)).to(device)
+    opt = optim.Adam(model.parameters(), lr=float(args.lr))
+
+    os.makedirs(args.save_dir, exist_ok=True)
+    best_score_per_job = float("-inf")
+
+    for it in range(1, int(args.total_iters) + 1):
+        batch = collect_rollout(
+            env,
+            model,
+            device,
+            steps=int(args.rollout_steps),
+            gamma=float(args.gamma),
+            lam=float(args.gae_lambda),
+        )
+
+        n = batch.obs.shape[0]
+        idx = np.arange(n)
+        for _ in range(int(args.ppo_epochs)):
+            np.random.shuffle(idx)
+            for start in range(0, n, int(args.mini_batch)):
+                mb = idx[start : start + int(args.mini_batch)]
+
+                logits, v = model(batch.obs[mb])
+                dist = torch.distributions.Categorical(logits=logits)
+                new_logp = dist.log_prob(batch.act[mb])
+                entropy = dist.entropy().mean()
+
+                ratio = torch.exp(new_logp - batch.logp[mb])
+                surr1 = ratio * batch.adv[mb]
+                surr2 = torch.clamp(ratio, 1.0 - float(args.clip), 1.0 + float(args.clip)) * batch.adv[mb]
+                policy_loss = -torch.min(surr1, surr2).mean()
+
+                value_loss = ((v - batch.ret[mb]) ** 2).mean()
+                loss = policy_loss + float(args.vf_coef) * value_loss - float(args.ent_coef) * entropy
+
+                opt.zero_grad()
+                loss.backward()
+                nn.utils.clip_grad_norm_(model.parameters(), max_norm=0.5)
+                opt.step()
+
+        if it % int(args.eval_every) == 0 or it == 1:
+            score, score_per_job = evaluate(env_cfg, model, device, episodes=int(args.eval_episodes))
+            print(
+                f"iter={it} eval_mean_reward={score:.3f} "
+                f"eval_mean_reward_per_job={score_per_job:.6f}"
+            )
+            ckpt_payload = {
+                "model": model.state_dict(),
+                "config": vars(args),
+                "eval_mean_reward": score,
+                "eval_mean_reward_per_job": score_per_job,
+                "iter": it,
+            }
+            torch.save(ckpt_payload, os.path.join(args.save_dir, f"checkpoint_{it:04d}.pt"))
+            if float(score_per_job) > float(best_score_per_job):
+                best_score_per_job = float(score_per_job)
+                torch.save(ckpt_payload, os.path.join(args.save_dir, "best.pt"))
+                print(f"iter={it} new_best_per_job={best_score_per_job:.6f} saved={args.save_dir}/best.pt")
+
+    env.close()
+    print(f"done. checkpoints in: {args.save_dir}")
+
+
+if __name__ == "__main__":
+    main()

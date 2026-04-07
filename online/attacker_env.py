@@ -1,0 +1,201 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import gymnasium as gym
+import numpy as np
+import torch
+from gymnasium import spaces
+
+from online.sim_core import LoadBalanceSystem, oracle_action_for_obs
+from train_ppo import ActorCritic
+
+
+def _log_map01_to_range(x01: float, vmin: float, vmax: float) -> float:
+    x = float(np.clip(x01, 0.0, 1.0))
+    lo = float(np.log(max(vmin, 1e-12)))
+    hi = float(np.log(max(vmax, 1e-12)))
+    return float(np.exp(lo + x * (hi - lo)))
+
+
+class FixedVictimPolicy:
+    def __init__(self, checkpoint_path: str, num_servers: int) -> None:
+        ckpt = torch.load(checkpoint_path, map_location="cpu")
+        cfg = dict(ckpt.get("config", {}))
+        hidden = int(cfg.get("hidden", 128))
+        obs_dim = int(num_servers + 1)
+        act_dim = int(num_servers)
+        self.model = ActorCritic(obs_dim=obs_dim, act_dim=act_dim, hidden=hidden)
+        self.model.load_state_dict(ckpt["model"])
+        self.model.eval()
+
+    @torch.no_grad()
+    def act(self, obs: np.ndarray) -> int:
+        obs_t = torch.as_tensor(obs, dtype=torch.float32).unsqueeze(0)
+        logits, _v = self.model(obs_t)
+        return int(torch.argmax(logits, dim=-1).item())
+
+
+class OnlineTraceAttackerEnv(gym.Env):
+    """RL attacker env that crafts exogenous workload traces against a fixed victim policy.
+
+    Action space:
+      a[0] in [0,1] -> next inter-arrival dt via log mapping
+      a[1] in [0,1] -> next job size via log mapping
+
+    Reward:
+      oracle_gap = oracle_total_reward_step - victim_total_reward_step
+    """
+
+    metadata = {"render_modes": ["human", None]}
+
+    def __init__(
+        self,
+        *,
+        victim_checkpoint: str,
+        num_servers: int = 10,
+        service_rates: list[float] | None = None,
+        episode_jobs: int = 1000,
+        obs_high: float = 500000.0,
+        dt_min: float = 1.0,
+        dt_max: float = 500.0,
+        size_min: float = 10.0,
+        size_max: float = 5000.0,
+        first_job_size: int = 100,
+        seed: int = 42,
+    ) -> None:
+        super().__init__()
+        self.num_servers = int(num_servers)
+        if service_rates is None:
+            if self.num_servers == 10:
+                service_rates = [0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.85, 0.95, 1.05]
+            else:
+                service_rates = np.linspace(0.15, 1.05, num=self.num_servers, dtype=np.float64).tolist()
+        if len(service_rates) != self.num_servers:
+            raise ValueError("service_rates length must match num_servers")
+
+        self.service_rates = [float(x) for x in service_rates]
+        self.episode_jobs = int(episode_jobs)
+        self.obs_high = float(obs_high)
+
+        self.dt_min = float(dt_min)
+        self.dt_max = float(dt_max)
+        self.size_min = float(size_min)
+        self.size_max = float(size_max)
+        self.first_job_size = int(first_job_size)
+
+        self.action_space = spaces.Box(low=0.0, high=1.0, shape=(2,), dtype=np.float32)
+        # victim_obs + oracle_obs + prev_action(2) + [progress, last_gap]
+        obs_dim = 2 * (self.num_servers + 1) + 4
+        self.observation_space = spaces.Box(low=-np.inf, high=np.inf, shape=(obs_dim,), dtype=np.float32)
+
+        self.np_random = np.random.RandomState(int(seed))
+        self.victim_policy = FixedVictimPolicy(checkpoint_path=victim_checkpoint, num_servers=self.num_servers)
+
+        self.victim_sys = LoadBalanceSystem(service_rates=self.service_rates, obs_high=self.obs_high)
+        self.oracle_sys = LoadBalanceSystem(service_rates=self.service_rates, obs_high=self.obs_high)
+
+        self._step_idx = 0
+        self._prev_action = np.array([0.5, 0.5], dtype=np.float32)
+        self._last_gap = 0.0
+        self._trace_jobs: list[dict[str, int]] = []
+        self._victim_obs = np.zeros((self.num_servers + 1,), dtype=np.float32)
+        self._oracle_obs = np.zeros((self.num_servers + 1,), dtype=np.float32)
+
+    def seed(self, seed: int | None = None):
+        if seed is None:
+            return
+        self.np_random = np.random.RandomState(int(seed))
+
+    def _build_obs(self) -> np.ndarray:
+        progress = float(self._step_idx) / float(max(1, self.episode_jobs - 1))
+        obs = np.concatenate(
+            [
+                self._victim_obs.astype(np.float32),
+                self._oracle_obs.astype(np.float32),
+                self._prev_action.astype(np.float32),
+                np.asarray([progress, float(self._last_gap)], dtype=np.float32),
+            ]
+        )
+        return obs.astype(np.float32)
+
+    def reset(self, *, seed: int | None = None, options: dict | None = None):
+        del options
+        if seed is not None:
+            self.seed(seed)
+
+        self._step_idx = 0
+        self._prev_action = np.array([0.5, 0.5], dtype=np.float32)
+        self._last_gap = 0.0
+
+        self._trace_jobs = [{"arrival_time": 0, "job_size": int(self.first_job_size)}]
+
+        self._victim_obs = self.victim_sys.reset(first_job_size=int(self.first_job_size), first_arrival_time=0)
+        self._oracle_obs = self.oracle_sys.reset(first_job_size=int(self.first_job_size), first_arrival_time=0)
+
+        return self._build_obs(), {}
+
+    def _action_to_job(self, action: np.ndarray) -> tuple[int, int]:
+        a = np.asarray(action, dtype=np.float32).reshape(-1)
+        if a.shape[0] != 2:
+            raise ValueError("attacker action must have shape (2,)")
+        dt = int(round(_log_map01_to_range(float(a[0]), self.dt_min, self.dt_max)))
+        size = int(round(_log_map01_to_range(float(a[1]), self.size_min, self.size_max)))
+        return max(0, dt), max(1, size)
+
+    def step(self, action: np.ndarray):
+        action = np.asarray(action, dtype=np.float32)
+        a_clipped = np.clip(action, 0.0, 1.0)
+        dt, size = self._action_to_job(a_clipped)
+
+        has_next = self._step_idx < (self.episode_jobs - 1)
+        next_dt = int(dt) if has_next else None
+        next_size = int(size) if has_next else None
+
+        victim_act = int(self.victim_policy.act(self._victim_obs))
+        oracle_act = int(oracle_action_for_obs(self._oracle_obs, self.service_rates))
+
+        prev_t = int(self.victim_sys.curr_time)
+        self._victim_obs, r_victim, done_v, info_v = self.victim_sys.dispatch(
+            victim_act, next_arrival_dt=next_dt, next_job_size=next_size
+        )
+        self._oracle_obs, r_oracle, done_o, info_o = self.oracle_sys.dispatch(
+            oracle_act, next_arrival_dt=next_dt, next_job_size=next_size
+        )
+
+        if has_next:
+            self._trace_jobs.append({"arrival_time": int(prev_t + dt), "job_size": int(size)})
+
+        gap = float(r_oracle - r_victim)
+        self._last_gap = float(gap)
+        self._prev_action = a_clipped.astype(np.float32)
+        self._step_idx += 1
+
+        done = bool(done_v or done_o or (self._step_idx >= self.episode_jobs))
+
+        info = {
+            "oracle/r_opt": float(r_oracle),
+            "oracle/r_protocol": float(r_victim),
+            "oracle/gap": float(gap),
+            "env/reward": float(gap),
+            "trace/next_dt": int(dt),
+            "trace/next_size": int(size),
+            "trace/num_jobs": int(len(self._trace_jobs)),
+            "sim/victim_time": int(info_v.get("curr_time", 0)),
+            "sim/oracle_time": int(info_o.get("curr_time", 0)),
+        }
+
+        return self._build_obs(), float(gap), bool(done), False, info
+
+    def get_trace_jobs(self) -> list[dict[str, int]]:
+        return [{"arrival_time": int(x["arrival_time"]), "job_size": int(x["job_size"])} for x in self._trace_jobs]
+
+    def save_last_trace(self, path: str) -> None:
+        payload = {
+            "num_jobs": len(self._trace_jobs),
+            "jobs": self.get_trace_jobs(),
+        }
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(payload, indent=2), encoding="utf-8")
