@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import argparse
 import os
+import time
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import torch
@@ -38,6 +40,8 @@ class RolloutBatch:
     logp: torch.Tensor
     ret: torch.Tensor
     adv: torch.Tensor
+    rew: torch.Tensor
+    done: torch.Tensor
 
 
 def discounted_cumsum(x: np.ndarray, gamma: float) -> np.ndarray:
@@ -102,6 +106,8 @@ def collect_rollout(env: LoadBalanceTorchEnv, model: ActorCritic, device: torch.
         logp=torch.as_tensor(np.asarray(logp_buf), dtype=torch.float32, device=device),
         ret=torch.as_tensor(ret, dtype=torch.float32, device=device),
         adv=torch.as_tensor(adv, dtype=torch.float32, device=device),
+        rew=torch.as_tensor(rews, dtype=torch.float32, device=device),
+        done=torch.as_tensor(dones, dtype=torch.float32, device=device),
     )
 
 
@@ -128,6 +134,43 @@ def evaluate(env_cfg: dict, model: ActorCritic, device: torch.device, episodes: 
         per_job_scores.append(total / max(1, num_jobs))
         env.close()
     return float(np.mean(scores)), float(np.mean(per_job_scores))
+
+
+def _parse_wandb_tags(text: str | None) -> list[str]:
+    if text is None or str(text).strip() == "":
+        return []
+    return [x.strip() for x in str(text).split(",") if x.strip()]
+
+
+def _mean(values: list[float]) -> float:
+    if len(values) == 0:
+        return float("nan")
+    return float(np.mean(values))
+
+
+def _init_wandb(args: argparse.Namespace, config: dict[str, Any]):
+    if str(args.wandb_mode) == "disabled":
+        return None
+    try:
+        import wandb
+    except Exception as e:
+        raise RuntimeError("Missing dependency: install wandb or run with --wandb-mode disabled") from e
+
+    run = wandb.init(
+        project=str(args.wandb_project),
+        entity=args.wandb_entity,
+        name=args.wandb_name,
+        mode=str(args.wandb_mode),
+        tags=_parse_wandb_tags(args.wandb_tags),
+        group=args.wandb_group,
+        dir=args.wandb_dir,
+        config=config,
+    )
+    wandb.define_metric("train/iter")
+    wandb.define_metric("train/*", step_metric="train/iter")
+    wandb.define_metric("eval/*", step_metric="train/iter")
+    wandb.define_metric("checkpoint/*", step_metric="train/iter")
+    return run
 
 
 def main() -> None:
@@ -157,6 +200,13 @@ def main() -> None:
     p.add_argument("--eval-every", type=int, default=10)
     p.add_argument("--eval-episodes", type=int, default=5)
     p.add_argument("--save-dir", type=str, default="runs/ppo_lb_torch")
+    p.add_argument("--wandb-mode", type=str, default="disabled", choices=["disabled", "offline", "online"])
+    p.add_argument("--wandb-project", type=str, default="park-load-balance-torch")
+    p.add_argument("--wandb-entity", type=str, default=None)
+    p.add_argument("--wandb-name", type=str, default=None)
+    p.add_argument("--wandb-tags", type=str, default="")
+    p.add_argument("--wandb-group", type=str, default=None)
+    p.add_argument("--wandb-dir", type=str, default=None)
     args = p.parse_args()
 
     np.random.seed(args.seed)
@@ -182,9 +232,20 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = ActorCritic(obs_dim, act_dim, hidden=int(args.hidden)).to(device)
     opt = optim.Adam(model.parameters(), lr=float(args.lr))
+    wandb_run = _init_wandb(
+        args,
+        {
+            **vars(args),
+            "model_kind": "park_lb_victim",
+            "obs_dim": int(obs_dim),
+            "act_dim": int(act_dim),
+            "device": str(device),
+        },
+    )
 
     os.makedirs(args.save_dir, exist_ok=True)
     best_score_per_job = float("-inf")
+    train_start_time = time.perf_counter()
 
     for it in range(1, int(args.total_iters) + 1):
         batch = collect_rollout(
@@ -198,6 +259,14 @@ def main() -> None:
 
         n = batch.obs.shape[0]
         idx = np.arange(n)
+        loss_values: list[float] = []
+        policy_loss_values: list[float] = []
+        value_loss_values: list[float] = []
+        entropy_values: list[float] = []
+        ratio_values: list[float] = []
+        approx_kl_values: list[float] = []
+        clip_frac_values: list[float] = []
+        grad_norm_values: list[float] = []
         for _ in range(int(args.ppo_epochs)):
             np.random.shuffle(idx)
             for start in range(0, n, int(args.mini_batch)):
@@ -218,8 +287,49 @@ def main() -> None:
 
                 opt.zero_grad()
                 loss.backward()
-                nn.utils.clip_grad_norm_(model.parameters(), max_norm=0.5)
+                grad_norm = nn.utils.clip_grad_norm_(model.parameters(), max_norm=0.5)
                 opt.step()
+
+                with torch.no_grad():
+                    approx_kl = (batch.logp[mb] - new_logp).mean()
+                    clip_frac = (torch.abs(ratio - 1.0) > float(args.clip)).to(torch.float32).mean()
+                    loss_values.append(float(loss.item()))
+                    policy_loss_values.append(float(policy_loss.item()))
+                    value_loss_values.append(float(value_loss.item()))
+                    entropy_values.append(float(entropy.item()))
+                    ratio_values.append(float(ratio.mean().item()))
+                    approx_kl_values.append(float(approx_kl.item()))
+                    clip_frac_values.append(float(clip_frac.item()))
+                    grad_norm_values.append(float(grad_norm.item() if hasattr(grad_norm, "item") else grad_norm))
+
+        if wandb_run is not None:
+            rewards_np = batch.rew.detach().cpu().numpy()
+            done_np = batch.done.detach().cpu().numpy()
+            wandb_run.log(
+                {
+                    "train/iter": int(it),
+                    "train/env_steps": int(it * int(args.rollout_steps)),
+                    "train/rollout_steps": int(n),
+                    "train/rollout_reward_mean": float(np.mean(rewards_np)),
+                    "train/rollout_reward_sum": float(np.sum(rewards_np)),
+                    "train/rollout_reward_std": float(np.std(rewards_np)),
+                    "train/rollout_done_count": int(np.sum(done_np)),
+                    "train/return_mean": float(batch.ret.detach().cpu().mean().item()),
+                    "train/adv_mean": float(batch.adv.detach().cpu().mean().item()),
+                    "train/loss/total": _mean(loss_values),
+                    "train/loss/policy": _mean(policy_loss_values),
+                    "train/loss/value": _mean(value_loss_values),
+                    "train/entropy": _mean(entropy_values),
+                    "train/ratio_mean": _mean(ratio_values),
+                    "train/approx_kl": _mean(approx_kl_values),
+                    "train/clip_frac": _mean(clip_frac_values),
+                    "train/grad_norm": _mean(grad_norm_values),
+                    "train/lr": float(args.lr),
+                    "train/entropy_weight": float(args.ent_coef),
+                    "train/time_ms": float((time.perf_counter() - train_start_time) * 1000.0),
+                },
+                step=int(it),
+            )
 
         if it % int(args.eval_every) == 0 or it == 1:
             score, score_per_job = evaluate(env_cfg, model, device, episodes=int(args.eval_episodes))
@@ -258,12 +368,36 @@ def main() -> None:
                 },
             }
             torch.save(ckpt_payload, os.path.join(args.save_dir, f"checkpoint_{it:04d}.pt"))
+            if wandb_run is not None:
+                wandb_run.log(
+                    {
+                        "train/iter": int(it),
+                        "eval/mean_reward": float(score),
+                        "eval/mean_reward_per_job": float(score_per_job),
+                        "checkpoint/saved": 1,
+                        "checkpoint/iter": int(it),
+                    },
+                    step=int(it),
+                )
             if float(score_per_job) > float(best_score_per_job):
                 best_score_per_job = float(score_per_job)
                 torch.save(ckpt_payload, os.path.join(args.save_dir, "best.pt"))
+                if wandb_run is not None:
+                    wandb_run.log(
+                        {
+                            "train/iter": int(it),
+                            "eval/best_mean_reward_per_job": float(best_score_per_job),
+                            "checkpoint/new_best": 1,
+                        },
+                        step=int(it),
+                    )
                 print(f"iter={it} new_best_per_job={best_score_per_job:.6f} saved={args.save_dir}/best.pt")
 
     env.close()
+    if wandb_run is not None:
+        wandb_run.summary["eval/best_mean_reward_per_job"] = float(best_score_per_job)
+        wandb_run.summary["checkpoint/save_dir"] = str(args.save_dir)
+        wandb_run.finish()
     print(f"done. checkpoints in: {args.save_dir}")
 
 

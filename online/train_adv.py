@@ -3,7 +3,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import time
 from datetime import datetime
+
+import numpy as np
 
 
 def _parse_service_rates(text: str | None, num_servers: int) -> list[float] | None:
@@ -15,9 +18,111 @@ def _parse_service_rates(text: str | None, num_servers: int) -> list[float] | No
     return vals
 
 
+def _parse_wandb_tags(text: str | None) -> list[str]:
+    if text is None or str(text).strip() == "":
+        return []
+    return [x.strip() for x in str(text).split(",") if x.strip()]
+
+
+def _mean(values: list[float]) -> float:
+    if len(values) == 0:
+        return float("nan")
+    return float(np.mean(values))
+
+
+def _init_wandb(args: argparse.Namespace, config: dict):
+    if str(args.wandb_mode) == "disabled":
+        return None
+    try:
+        import wandb
+    except Exception as e:
+        raise RuntimeError("Missing dependency: install wandb or run with --wandb-mode disabled") from e
+
+    run = wandb.init(
+        project=str(args.wandb_project),
+        entity=args.wandb_entity,
+        name=args.wandb_name,
+        mode=str(args.wandb_mode),
+        tags=_parse_wandb_tags(args.wandb_tags),
+        group=args.wandb_group,
+        dir=args.wandb_dir,
+        config=config,
+    )
+    wandb.define_metric("train/timesteps")
+    wandb.define_metric("rollout/*", step_metric="train/timesteps")
+    wandb.define_metric("oracle/*", step_metric="train/timesteps")
+    wandb.define_metric("protocol/*", step_metric="train/timesteps")
+    wandb.define_metric("trace/*", step_metric="train/timesteps")
+    wandb.define_metric("checkpoint/*", step_metric="train/timesteps")
+    return run
+
+
+def _make_wandb_callback(base_callback_cls, wandb_run, log_freq: int):
+    class WandbAttackerCallback(base_callback_cls):
+        def __init__(self):
+            super().__init__()
+            self.log_freq = int(max(1, int(log_freq)))
+            self.last_log_step = 0
+            self.start_time = time.perf_counter()
+            self.rewards: list[float] = []
+            self.episode_rewards: list[float] = []
+            self.values: dict[str, list[float]] = {
+                "oracle/r_opt": [],
+                "oracle/r_protocol": [],
+                "oracle/gap": [],
+                "oracle/window_len": [],
+                "protocol/step_reward": [],
+                "protocol/action": [],
+                "trace/next_dt": [],
+                "trace/next_size": [],
+                "trace/num_jobs": [],
+            }
+
+        def _on_step(self) -> bool:
+            rewards = self.locals.get("rewards", [])
+            if rewards is not None:
+                for reward in np.asarray(rewards, dtype=np.float64).reshape(-1):
+                    self.rewards.append(float(reward))
+
+            infos = self.locals.get("infos", [])
+            for info in infos:
+                if not isinstance(info, dict):
+                    continue
+                for key, buf in self.values.items():
+                    val = info.get(key)
+                    if val is not None:
+                        buf.append(float(val))
+                episode = info.get("episode")
+                if isinstance(episode, dict) and episode.get("r") is not None:
+                    self.episode_rewards.append(float(episode["r"]))
+
+            if int(self.num_timesteps) - int(self.last_log_step) >= int(self.log_freq):
+                payload = {
+                    "train/timesteps": int(self.num_timesteps),
+                    "rollout/reward_mean": _mean(self.rewards),
+                    "rollout/reward_count": int(len(self.rewards)),
+                    "rollout/episode_reward_mean": _mean(self.episode_rewards),
+                    "rollout/episode_count": int(len(self.episode_rewards)),
+                    "train/time_ms": float((time.perf_counter() - self.start_time) * 1000.0),
+                }
+                for key, buf in self.values.items():
+                    payload[f"{key}_mean"] = _mean(buf)
+                    payload[f"{key}_last"] = float(buf[-1]) if len(buf) > 0 else float("nan")
+                wandb_run.log(payload, step=int(self.num_timesteps))
+                self.last_log_step = int(self.num_timesteps)
+                self.rewards.clear()
+                self.episode_rewards.clear()
+                for buf in self.values.values():
+                    buf.clear()
+            return True
+
+    return WandbAttackerCallback()
+
+
 def main() -> None:
     try:
         from stable_baselines3 import PPO
+        from stable_baselines3.common.callbacks import BaseCallback
     except Exception as e:
         raise RuntimeError("Missing dependency: install stable-baselines3 to train attacker") from e
 
@@ -43,9 +148,25 @@ def main() -> None:
     p.add_argument("--learning-rate", type=float, default=3e-4)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--out-dir", type=str, default="online/models")
+    p.add_argument("--wandb-mode", type=str, default="disabled", choices=["disabled", "offline", "online"])
+    p.add_argument("--wandb-project", type=str, default="park-load-balance-torch")
+    p.add_argument("--wandb-entity", type=str, default=None)
+    p.add_argument("--wandb-name", type=str, default=None)
+    p.add_argument("--wandb-tags", type=str, default="")
+    p.add_argument("--wandb-group", type=str, default=None)
+    p.add_argument("--wandb-dir", type=str, default=None)
+    p.add_argument("--wandb-log-freq", type=int, default=1000)
     args = p.parse_args()
 
     service_rates = _parse_service_rates(args.service_rates, args.num_servers)
+    wandb_run = _init_wandb(
+        args,
+        {
+            **vars(args),
+            "model_kind": "park_lb_online_attacker",
+            "service_rates_parsed": service_rates,
+        },
+    )
 
     env = OnlineTraceAttackerEnv(
         victim_checkpoint=str(args.victim_checkpoint),
@@ -79,8 +200,14 @@ def main() -> None:
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     model_path = os.path.join(args.out_dir, f"adv_ppo_lb_{stamp}.zip")
     cfg_path = os.path.join(args.out_dir, f"adv_ppo_lb_{stamp}.config.json")
+    if wandb_run is not None:
+        wandb_run.config.update({"model_path": str(model_path), "config_path": str(cfg_path)}, allow_val_change=True)
 
-    model.learn(total_timesteps=int(args.total_timesteps))
+    callback = None
+    if wandb_run is not None:
+        callback = _make_wandb_callback(BaseCallback, wandb_run, int(args.wandb_log_freq))
+
+    model.learn(total_timesteps=int(args.total_timesteps), callback=callback)
     model.save(model_path)
 
     payload = {
@@ -102,9 +229,18 @@ def main() -> None:
         "learning_rate": float(args.learning_rate),
         "seed": int(args.seed),
         "model_path": str(model_path),
+        "wandb_mode": str(args.wandb_mode),
+        "wandb_project": str(args.wandb_project),
+        "wandb_name": args.wandb_name,
     }
     with open(cfg_path, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2)
+
+    if wandb_run is not None:
+        wandb_run.summary["checkpoint/model_path"] = str(model_path)
+        wandb_run.summary["checkpoint/config_path"] = str(cfg_path)
+        wandb_run.summary["train/total_timesteps"] = int(args.total_timesteps)
+        wandb_run.finish()
 
     print(f"saved attacker model: {model_path}")
     print(f"saved config: {cfg_path}")

@@ -28,8 +28,31 @@ VF_COEF="${VF_COEF:-10.0}"
 ENT_COEF="${ENT_COEF:-2.302585092994046}"
 EVAL_EVERY="${EVAL_EVERY:-$PENSIEVE_MODEL_SAVE_INTERVAL}"
 EVAL_EPISODES="${EVAL_EPISODES:-10}"
+WANDB_MODE="${WANDB_MODE:-disabled}"
+WANDB_PROJECT="${WANDB_PROJECT:-park-load-balance-torch}"
+WANDB_ENTITY="${WANDB_ENTITY:-}"
+WANDB_NAME="${WANDB_NAME:-park-lb-victim}"
+WANDB_TAGS="${WANDB_TAGS:-victim,park-lb}"
+WANDB_GROUP="${WANDB_GROUP:-}"
+WANDB_DIR="${WANDB_DIR:-}"
 
 mkdir -p "$TRACE_DIR" "$SAVE_DIR"
+
+WANDB_ARGS=(
+  --wandb-mode "$WANDB_MODE"
+  --wandb-project "$WANDB_PROJECT"
+  --wandb-name "$WANDB_NAME"
+  --wandb-tags "$WANDB_TAGS"
+)
+if [[ -n "$WANDB_ENTITY" ]]; then
+  WANDB_ARGS+=(--wandb-entity "$WANDB_ENTITY")
+fi
+if [[ -n "$WANDB_GROUP" ]]; then
+  WANDB_ARGS+=(--wandb-group "$WANDB_GROUP")
+fi
+if [[ -n "$WANDB_DIR" ]]; then
+  WANDB_ARGS+=(--wandb-dir "$WANDB_DIR")
+fi
 
 # echo "[1/3] Generate (or refresh) benign training traces"
 # "$PYTHON_BIN" scripts/generate_job_traces.py \
@@ -60,7 +83,8 @@ echo "[2/3] Train victim PPO"
   --hidden "$HIDDEN" \
   --eval-every "$EVAL_EVERY" \
   --eval-episodes "$EVAL_EPISODES" \
-  --save-dir "$SAVE_DIR"
+  --save-dir "$SAVE_DIR" \
+  "${WANDB_ARGS[@]}"
 
 echo "[3/3] Evaluate best checkpoint"
 "$PYTHON_BIN" eval_policy.py \
