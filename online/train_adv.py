@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import time
 from datetime import datetime
 
@@ -122,7 +123,7 @@ def _make_wandb_callback(base_callback_cls, wandb_run, log_freq: int):
 def main() -> None:
     try:
         from stable_baselines3 import PPO
-        from stable_baselines3.common.callbacks import BaseCallback
+        from stable_baselines3.common.callbacks import BaseCallback, CallbackList, EvalCallback
     except Exception as e:
         raise RuntimeError("Missing dependency: install stable-baselines3 to train attacker") from e
 
@@ -148,6 +149,8 @@ def main() -> None:
     p.add_argument("--learning-rate", type=float, default=3e-4)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--out-dir", type=str, default="online/models")
+    p.add_argument("--eval-freq", type=int, default=10000)
+    p.add_argument("--eval-episodes", type=int, default=10)
     p.add_argument("--wandb-mode", type=str, default="disabled", choices=["disabled", "offline", "online"])
     p.add_argument("--wandb-project", type=str, default="park-load-balance-torch")
     p.add_argument("--wandb-entity", type=str, default=None)
@@ -182,6 +185,20 @@ def main() -> None:
         oracle_window_len=int(args.oracle_window),
         seed=int(args.seed),
     )
+    eval_env = OnlineTraceAttackerEnv(
+        victim_checkpoint=str(args.victim_checkpoint),
+        num_servers=int(args.num_servers),
+        service_rates=service_rates,
+        episode_jobs=int(args.episode_jobs),
+        obs_high=float(args.obs_high),
+        dt_min=float(args.dt_min),
+        dt_max=float(args.dt_max),
+        size_min=float(args.size_min),
+        size_max=float(args.size_max),
+        first_job_size=int(args.first_job_size),
+        oracle_window_len=int(args.oracle_window),
+        seed=int(args.seed) + 100000,
+    )
 
     model = PPO(
         policy="MlpPolicy",
@@ -199,16 +216,38 @@ def main() -> None:
     os.makedirs(args.out_dir, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     model_path = os.path.join(args.out_dir, f"adv_ppo_lb_{stamp}.zip")
+    best_model_path = os.path.join(args.out_dir, "best_model.zip")
     cfg_path = os.path.join(args.out_dir, f"adv_ppo_lb_{stamp}.config.json")
+    if os.path.exists(best_model_path):
+        os.remove(best_model_path)
     if wandb_run is not None:
-        wandb_run.config.update({"model_path": str(model_path), "config_path": str(cfg_path)}, allow_val_change=True)
+        wandb_run.config.update(
+            {"model_path": str(model_path), "best_model_path": str(best_model_path), "config_path": str(cfg_path)},
+            allow_val_change=True,
+        )
 
-    callback = None
+    callbacks = []
+    if int(args.eval_freq) > 0:
+        callbacks.append(
+            EvalCallback(
+                eval_env,
+                best_model_save_path=str(args.out_dir),
+                log_path=str(args.out_dir),
+                eval_freq=int(args.eval_freq),
+                n_eval_episodes=int(args.eval_episodes),
+                deterministic=True,
+                render=False,
+                warn=False,
+            )
+        )
     if wandb_run is not None:
-        callback = _make_wandb_callback(BaseCallback, wandb_run, int(args.wandb_log_freq))
+        callbacks.append(_make_wandb_callback(BaseCallback, wandb_run, int(args.wandb_log_freq)))
+    callback = CallbackList(callbacks) if len(callbacks) > 0 else None
 
     model.learn(total_timesteps=int(args.total_timesteps), callback=callback)
     model.save(model_path)
+    if not os.path.exists(best_model_path):
+        shutil.copyfile(model_path, best_model_path)
 
     payload = {
         "created_at": stamp,
@@ -227,8 +266,11 @@ def main() -> None:
         "n_steps": int(args.n_steps),
         "batch_size": int(args.batch_size),
         "learning_rate": float(args.learning_rate),
+        "eval_freq": int(args.eval_freq),
+        "eval_episodes": int(args.eval_episodes),
         "seed": int(args.seed),
         "model_path": str(model_path),
+        "best_model_path": str(best_model_path),
         "wandb_mode": str(args.wandb_mode),
         "wandb_project": str(args.wandb_project),
         "wandb_name": args.wandb_name,
@@ -238,11 +280,13 @@ def main() -> None:
 
     if wandb_run is not None:
         wandb_run.summary["checkpoint/model_path"] = str(model_path)
+        wandb_run.summary["checkpoint/best_model_path"] = str(best_model_path)
         wandb_run.summary["checkpoint/config_path"] = str(cfg_path)
         wandb_run.summary["train/total_timesteps"] = int(args.total_timesteps)
         wandb_run.finish()
 
     print(f"saved attacker model: {model_path}")
+    print(f"saved best attacker model: {best_model_path}")
     print(f"saved config: {cfg_path}")
 
 

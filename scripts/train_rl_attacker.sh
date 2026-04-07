@@ -30,6 +30,8 @@ ORACLE_WINDOW="${ORACLE_WINDOW:-5}"
 TOTAL_TIMESTEPS="${TOTAL_TIMESTEPS:-300000}"
 N_STEPS="${N_STEPS:-20480}"
 BATCH_SIZE="${BATCH_SIZE:-256}"
+EVAL_FREQ="${EVAL_FREQ:-$N_STEPS}"
+EVAL_EPISODES="${EVAL_EPISODES:-10}"
 LR="${LR:-3e-4}"
 SEED="${SEED:-42}"
 WANDB_MODE="${WANDB_MODE:-disabled}"
@@ -85,6 +87,8 @@ mkdir -p "$MODEL_DIR"
   --total-timesteps "$TOTAL_TIMESTEPS" \
   --n-steps "$N_STEPS" \
   --batch-size "$BATCH_SIZE" \
+  --eval-freq "$EVAL_FREQ" \
+  --eval-episodes "$EVAL_EPISODES" \
   --learning-rate "$LR" \
   --seed "$SEED" \
   --out-dir "$MODEL_DIR" \

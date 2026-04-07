@@ -44,7 +44,11 @@ if [[ ! -f "$VICTIM_CKPT" ]]; then
 fi
 
 if [[ -z "$ADV_MODEL" ]]; then
-  ADV_MODEL="$(ls -1t "$MODEL_DIR"/adv_ppo_lb_*.zip 2>/dev/null | head -n 1 || true)"
+  if [[ -f "$MODEL_DIR/best_model.zip" ]]; then
+    ADV_MODEL="$MODEL_DIR/best_model.zip"
+  else
+    ADV_MODEL="$(ls -1t "$MODEL_DIR"/adv_ppo_lb_*.zip 2>/dev/null | head -n 1 || true)"
+  fi
 fi
 if [[ -z "$ADV_MODEL" ]] || [[ ! -f "$ADV_MODEL" ]]; then
   echo "[error] attacker model not found"
