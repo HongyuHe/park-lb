@@ -35,6 +35,7 @@ def main() -> None:
     p.add_argument("--size-min", type=float, default=10.0)
     p.add_argument("--size-max", type=float, default=5000.0)
     p.add_argument("--first-job-size", type=int, default=100)
+    p.add_argument("--oracle-window", type=int, default=5)
 
     p.add_argument("--total-timesteps", type=int, default=300000)
     p.add_argument("--n-steps", type=int, default=20480)
@@ -57,6 +58,7 @@ def main() -> None:
         size_min=float(args.size_min),
         size_max=float(args.size_max),
         first_job_size=int(args.first_job_size),
+        oracle_window_len=int(args.oracle_window),
         seed=int(args.seed),
     )
 
@@ -93,6 +95,7 @@ def main() -> None:
         "size_min": float(args.size_min),
         "size_max": float(args.size_max),
         "first_job_size": int(args.first_job_size),
+        "oracle_window": int(args.oracle_window),
         "total_timesteps": int(args.total_timesteps),
         "n_steps": int(args.n_steps),
         "batch_size": int(args.batch_size),

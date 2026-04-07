@@ -1,0 +1,909 @@
+{
+  "workload_family": "rl1",
+  "num_jobs": 97,
+  "service_rate": 1.8064215959928764,
+  "job_interval_ms": 0.03248838324208994,
+  "queue_shuffled_probability": 0.13718879184459526,
+  "pareto_shape": 1.5,
+  "pareto_scale_bytes": 100.0,
+  "job_size_min_bytes": 100.0,
+  "job_size_max_bytes": 200.0,
+  "job_size_distribution": "truncated_pareto",
+  "trace_id": "rl1_trace_00044",
+  "arrival_process": "poisson",
+  "inter_arrival_distribution": "exponential",
+  "service_model": "identical_service_rates",
+  "service_rate_unit": "bytes_per_ms",
+  "job_interval": 0.03248838324208994,
+  "job_size_pareto_shape": 1.5,
+  "job_size_pareto_scale": 100.0,
+  "num_servers": 10,
+  "service_rates": [
+    1.8064215959928764,
+    1.8064215959928764,
+    1.8064215959928764,
+    1.8064215959928764,
+    1.8064215959928764,
+    1.8064215959928764,
+    1.8064215959928764,
+    1.8064215959928764,
+    1.8064215959928764,
+    1.8064215959928764
+  ],
+  "legacy_time_unit": "rounded_ms",
+  "jobs": [
+    {
+      "job_id": 0,
+      "arrival_time_ms": 0.0,
+      "dt_ms": 0.0,
+      "job_size_bytes": 112,
+      "arrival_time": 0,
+      "dt": 0,
+      "job_size": 112
+    },
+    {
+      "job_id": 1,
+      "arrival_time_ms": 0.029230925550310698,
+      "dt_ms": 0.029230925550310698,
+      "job_size_bytes": 134,
+      "arrival_time": 0,
+      "dt": 0,
+      "job_size": 134
+    },
+    {
+      "job_id": 2,
+      "arrival_time_ms": 0.0342489549414884,
+      "dt_ms": 0.005018029391177703,
+      "job_size_bytes": 101,
+      "arrival_time": 0,
+      "dt": 0,
+      "job_size": 101
+    },
+    {
+      "job_id": 3,
+      "arrival_time_ms": 0.11793766989109493,
+      "dt_ms": 0.08368871494960653,
+      "job_size_bytes": 105,
+      "arrival_time": 0,
+      "dt": 0,
+      "job_size": 105
+    },
+    {
+      "job_id": 4,
+      "arrival_time_ms": 0.14803888839448334,
+      "dt_ms": 0.030101218503388403,
+      "job_size_bytes": 182,
+      "arrival_time": 0,
+      "dt": 0,
+      "job_size": 182
+    },
+    {
+      "job_id": 5,
+      "arrival_time_ms": 0.22284617133284979,
+      "dt_ms": 0.07480728293836646,
+      "job_size_bytes": 103,
+      "arrival_time": 0,
+      "dt": 0,
+      "job_size": 103
+    },
+    {
+      "job_id": 6,
+      "arrival_time_ms": 0.22865951777712418,
+      "dt_ms": 0.0058133464442743825,
+      "job_size_bytes": 107,
+      "arrival_time": 0,
+      "dt": 0,
+      "job_size": 107
+    },
+    {
+      "job_id": 7,
+      "arrival_time_ms": 0.23515919899074952,
+      "dt_ms": 0.0064996812136253555,
+      "job_size_bytes": 120,
+      "arrival_time": 0,
+      "dt": 0,
+      "job_size": 120
+    },
+    {
+      "job_id": 8,
+      "arrival_time_ms": 0.24913314279045073,
+      "dt_ms": 0.013973943799701197,
+      "job_size_bytes": 135,
+      "arrival_time": 0,
+      "dt": 0,
+      "job_size": 135
+    },
+    {
+      "job_id": 9,
+      "arrival_time_ms": 0.3344046616447538,
+      "dt_ms": 0.08527151885430305,
+      "job_size_bytes": 109,
+      "arrival_time": 0,
+      "dt": 0,
+      "job_size": 109
+    },
+    {
+      "job_id": 10,
+      "arrival_time_ms": 0.4080227772214897,
+      "dt_ms": 0.07361811557673595,
+      "job_size_bytes": 175,
+      "arrival_time": 0,
+      "dt": 0,
+      "job_size": 175
+    },
+    {
+      "job_id": 11,
+      "arrival_time_ms": 0.5103562289096354,
+      "dt_ms": 0.10233345168814571,
+      "job_size_bytes": 107,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 107
+    },
+    {
+      "job_id": 12,
+      "arrival_time_ms": 0.5207619919063258,
+      "dt_ms": 0.010405762996690349,
+      "job_size_bytes": 158,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 158
+    },
+    {
+      "job_id": 13,
+      "arrival_time_ms": 0.5697883889000082,
+      "dt_ms": 0.04902639699368235,
+      "job_size_bytes": 140,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 140
+    },
+    {
+      "job_id": 14,
+      "arrival_time_ms": 0.6092218294765458,
+      "dt_ms": 0.03943344057653767,
+      "job_size_bytes": 100,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 100
+    },
+    {
+      "job_id": 15,
+      "arrival_time_ms": 0.6119080160717175,
+      "dt_ms": 0.0026861865951717276,
+      "job_size_bytes": 165,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 165
+    },
+    {
+      "job_id": 16,
+      "arrival_time_ms": 0.6160500618582943,
+      "dt_ms": 0.004142045786576701,
+      "job_size_bytes": 118,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 118
+    },
+    {
+      "job_id": 17,
+      "arrival_time_ms": 0.6178108053806032,
+      "dt_ms": 0.0017607435223089682,
+      "job_size_bytes": 182,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 182
+    },
+    {
+      "job_id": 18,
+      "arrival_time_ms": 0.6426204821279435,
+      "dt_ms": 0.024809676747340366,
+      "job_size_bytes": 183,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 183
+    },
+    {
+      "job_id": 19,
+      "arrival_time_ms": 0.75897387809007,
+      "dt_ms": 0.11635339596212649,
+      "job_size_bytes": 121,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 121
+    },
+    {
+      "job_id": 20,
+      "arrival_time_ms": 0.766819233731885,
+      "dt_ms": 0.007845355641814955,
+      "job_size_bytes": 111,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 111
+    },
+    {
+      "job_id": 21,
+      "arrival_time_ms": 0.7918977416347059,
+      "dt_ms": 0.025078507902820967,
+      "job_size_bytes": 161,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 161
+    },
+    {
+      "job_id": 22,
+      "arrival_time_ms": 0.8085072273894803,
+      "dt_ms": 0.01660948575477443,
+      "job_size_bytes": 136,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 136
+    },
+    {
+      "job_id": 23,
+      "arrival_time_ms": 0.8528625427204548,
+      "dt_ms": 0.04435531533097451,
+      "job_size_bytes": 157,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 157
+    },
+    {
+      "job_id": 24,
+      "arrival_time_ms": 0.8584939528795321,
+      "dt_ms": 0.00563141015907735,
+      "job_size_bytes": 118,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 118
+    },
+    {
+      "job_id": 25,
+      "arrival_time_ms": 0.8769746211351437,
+      "dt_ms": 0.018480668255611513,
+      "job_size_bytes": 122,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 122
+    },
+    {
+      "job_id": 26,
+      "arrival_time_ms": 0.8930329577524869,
+      "dt_ms": 0.016058336617343225,
+      "job_size_bytes": 114,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 114
+    },
+    {
+      "job_id": 27,
+      "arrival_time_ms": 0.9452937345903935,
+      "dt_ms": 0.0522607768379065,
+      "job_size_bytes": 110,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 110
+    },
+    {
+      "job_id": 28,
+      "arrival_time_ms": 0.9625311575105441,
+      "dt_ms": 0.017237422920150673,
+      "job_size_bytes": 142,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 142
+    },
+    {
+      "job_id": 29,
+      "arrival_time_ms": 0.9794619775416149,
+      "dt_ms": 0.01693082003107081,
+      "job_size_bytes": 189,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 189
+    },
+    {
+      "job_id": 30,
+      "arrival_time_ms": 0.9954041572154197,
+      "dt_ms": 0.015942179673804825,
+      "job_size_bytes": 104,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 104
+    },
+    {
+      "job_id": 31,
+      "arrival_time_ms": 0.9994302416862131,
+      "dt_ms": 0.004026084470793378,
+      "job_size_bytes": 178,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 178
+    },
+    {
+      "job_id": 32,
+      "arrival_time_ms": 1.0305987338109035,
+      "dt_ms": 0.031168492124690323,
+      "job_size_bytes": 181,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 181
+    },
+    {
+      "job_id": 33,
+      "arrival_time_ms": 1.039674290046381,
+      "dt_ms": 0.009075556235477322,
+      "job_size_bytes": 132,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 132
+    },
+    {
+      "job_id": 34,
+      "arrival_time_ms": 1.0768624964244555,
+      "dt_ms": 0.03718820637807471,
+      "job_size_bytes": 187,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 187
+    },
+    {
+      "job_id": 35,
+      "arrival_time_ms": 1.0861538838992353,
+      "dt_ms": 0.009291387474779679,
+      "job_size_bytes": 128,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 128
+    },
+    {
+      "job_id": 36,
+      "arrival_time_ms": 1.1027159770613297,
+      "dt_ms": 0.016562093162094445,
+      "job_size_bytes": 147,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 147
+    },
+    {
+      "job_id": 37,
+      "arrival_time_ms": 1.2034596321796134,
+      "dt_ms": 0.10074365511828375,
+      "job_size_bytes": 110,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 110
+    },
+    {
+      "job_id": 38,
+      "arrival_time_ms": 1.204677087913889,
+      "dt_ms": 0.0012174557342756694,
+      "job_size_bytes": 112,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 112
+    },
+    {
+      "job_id": 39,
+      "arrival_time_ms": 1.2545796609984734,
+      "dt_ms": 0.04990257308458424,
+      "job_size_bytes": 102,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 102
+    },
+    {
+      "job_id": 40,
+      "arrival_time_ms": 1.2805461390130977,
+      "dt_ms": 0.025966478014624206,
+      "job_size_bytes": 110,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 110
+    },
+    {
+      "job_id": 41,
+      "arrival_time_ms": 1.3160613989613628,
+      "dt_ms": 0.035515259948264995,
+      "job_size_bytes": 118,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 118
+    },
+    {
+      "job_id": 42,
+      "arrival_time_ms": 1.32745219665339,
+      "dt_ms": 0.011390797692027367,
+      "job_size_bytes": 154,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 154
+    },
+    {
+      "job_id": 43,
+      "arrival_time_ms": 1.3481662643322294,
+      "dt_ms": 0.020714067678839293,
+      "job_size_bytes": 116,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 116
+    },
+    {
+      "job_id": 44,
+      "arrival_time_ms": 1.3883642312586144,
+      "dt_ms": 0.04019796692638501,
+      "job_size_bytes": 128,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 128
+    },
+    {
+      "job_id": 45,
+      "arrival_time_ms": 1.4247641405782294,
+      "dt_ms": 0.03639990931961511,
+      "job_size_bytes": 114,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 114
+    },
+    {
+      "job_id": 46,
+      "arrival_time_ms": 1.449531733478469,
+      "dt_ms": 0.0247675929002396,
+      "job_size_bytes": 172,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 172
+    },
+    {
+      "job_id": 47,
+      "arrival_time_ms": 1.45898450588429,
+      "dt_ms": 0.009452772405821172,
+      "job_size_bytes": 130,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 130
+    },
+    {
+      "job_id": 48,
+      "arrival_time_ms": 1.477385809153144,
+      "dt_ms": 0.018401303268853957,
+      "job_size_bytes": 114,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 114
+    },
+    {
+      "job_id": 49,
+      "arrival_time_ms": 1.4902509504613006,
+      "dt_ms": 0.012865141308156715,
+      "job_size_bytes": 130,
+      "arrival_time": 1,
+      "dt": 0,
+      "job_size": 130
+    },
+    {
+      "job_id": 50,
+      "arrival_time_ms": 1.5966458450427048,
+      "dt_ms": 0.10639489458140415,
+      "job_size_bytes": 136,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 136
+    },
+    {
+      "job_id": 51,
+      "arrival_time_ms": 1.6380481243891691,
+      "dt_ms": 0.04140227934646434,
+      "job_size_bytes": 111,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 111
+    },
+    {
+      "job_id": 52,
+      "arrival_time_ms": 1.6856124271225168,
+      "dt_ms": 0.047564302733347635,
+      "job_size_bytes": 148,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 148
+    },
+    {
+      "job_id": 53,
+      "arrival_time_ms": 1.7087326550798176,
+      "dt_ms": 0.023120227957300763,
+      "job_size_bytes": 118,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 118
+    },
+    {
+      "job_id": 54,
+      "arrival_time_ms": 1.7115247300196563,
+      "dt_ms": 0.0027920749398387297,
+      "job_size_bytes": 180,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 180
+    },
+    {
+      "job_id": 55,
+      "arrival_time_ms": 1.787582902421199,
+      "dt_ms": 0.07605817240154272,
+      "job_size_bytes": 168,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 168
+    },
+    {
+      "job_id": 56,
+      "arrival_time_ms": 1.80725870875265,
+      "dt_ms": 0.019675806331450805,
+      "job_size_bytes": 140,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 140
+    },
+    {
+      "job_id": 57,
+      "arrival_time_ms": 1.817473951249862,
+      "dt_ms": 0.010215242497212158,
+      "job_size_bytes": 189,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 189
+    },
+    {
+      "job_id": 58,
+      "arrival_time_ms": 1.8354734036141527,
+      "dt_ms": 0.01799945236429062,
+      "job_size_bytes": 176,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 176
+    },
+    {
+      "job_id": 59,
+      "arrival_time_ms": 1.9037773287134108,
+      "dt_ms": 0.06830392509925802,
+      "job_size_bytes": 151,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 151
+    },
+    {
+      "job_id": 60,
+      "arrival_time_ms": 1.9602764340497039,
+      "dt_ms": 0.05649910533629312,
+      "job_size_bytes": 147,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 147
+    },
+    {
+      "job_id": 61,
+      "arrival_time_ms": 2.004570198806344,
+      "dt_ms": 0.04429376475663998,
+      "job_size_bytes": 105,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 105
+    },
+    {
+      "job_id": 62,
+      "arrival_time_ms": 2.0600593933608065,
+      "dt_ms": 0.055489194554462384,
+      "job_size_bytes": 171,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 171
+    },
+    {
+      "job_id": 63,
+      "arrival_time_ms": 2.091153493693551,
+      "dt_ms": 0.03109410033274453,
+      "job_size_bytes": 101,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 101
+    },
+    {
+      "job_id": 64,
+      "arrival_time_ms": 2.123913177437173,
+      "dt_ms": 0.03275968374362167,
+      "job_size_bytes": 111,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 111
+    },
+    {
+      "job_id": 65,
+      "arrival_time_ms": 2.1927159128850793,
+      "dt_ms": 0.06880273544790624,
+      "job_size_bytes": 175,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 175
+    },
+    {
+      "job_id": 66,
+      "arrival_time_ms": 2.209157016208265,
+      "dt_ms": 0.016441103323185966,
+      "job_size_bytes": 131,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 131
+    },
+    {
+      "job_id": 67,
+      "arrival_time_ms": 2.212782889257117,
+      "dt_ms": 0.0036258730488519402,
+      "job_size_bytes": 102,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 102
+    },
+    {
+      "job_id": 68,
+      "arrival_time_ms": 2.227928469026381,
+      "dt_ms": 0.015145579769263976,
+      "job_size_bytes": 108,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 108
+    },
+    {
+      "job_id": 69,
+      "arrival_time_ms": 2.24060808145196,
+      "dt_ms": 0.012679612425578884,
+      "job_size_bytes": 181,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 181
+    },
+    {
+      "job_id": 70,
+      "arrival_time_ms": 2.258177035688336,
+      "dt_ms": 0.017568954236375972,
+      "job_size_bytes": 120,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 120
+    },
+    {
+      "job_id": 71,
+      "arrival_time_ms": 2.269195404610437,
+      "dt_ms": 0.011018368922100756,
+      "job_size_bytes": 110,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 110
+    },
+    {
+      "job_id": 72,
+      "arrival_time_ms": 2.2728136290399963,
+      "dt_ms": 0.003618224429559232,
+      "job_size_bytes": 160,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 160
+    },
+    {
+      "job_id": 73,
+      "arrival_time_ms": 2.2930280392627385,
+      "dt_ms": 0.02021441022274229,
+      "job_size_bytes": 161,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 161
+    },
+    {
+      "job_id": 74,
+      "arrival_time_ms": 2.3302338182634386,
+      "dt_ms": 0.03720577900070011,
+      "job_size_bytes": 106,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 106
+    },
+    {
+      "job_id": 75,
+      "arrival_time_ms": 2.3370120237706864,
+      "dt_ms": 0.006778205507247972,
+      "job_size_bytes": 155,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 155
+    },
+    {
+      "job_id": 76,
+      "arrival_time_ms": 2.359301339855478,
+      "dt_ms": 0.022289316084791656,
+      "job_size_bytes": 104,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 104
+    },
+    {
+      "job_id": 77,
+      "arrival_time_ms": 2.3740853324014664,
+      "dt_ms": 0.014783992545988597,
+      "job_size_bytes": 105,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 105
+    },
+    {
+      "job_id": 78,
+      "arrival_time_ms": 2.4327999168261027,
+      "dt_ms": 0.05871458442463625,
+      "job_size_bytes": 125,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 125
+    },
+    {
+      "job_id": 79,
+      "arrival_time_ms": 2.467085411407809,
+      "dt_ms": 0.034285494581706426,
+      "job_size_bytes": 101,
+      "arrival_time": 2,
+      "dt": 0,
+      "job_size": 101
+    },
+    {
+      "job_id": 80,
+      "arrival_time_ms": 2.540741360321113,
+      "dt_ms": 0.07365594891330408,
+      "job_size_bytes": 161,
+      "arrival_time": 3,
+      "dt": 0,
+      "job_size": 161
+    },
+    {
+      "job_id": 81,
+      "arrival_time_ms": 2.555402093934664,
+      "dt_ms": 0.014660733613551021,
+      "job_size_bytes": 199,
+      "arrival_time": 3,
+      "dt": 0,
+      "job_size": 199
+    },
+    {
+      "job_id": 82,
+      "arrival_time_ms": 2.6563645305390944,
+      "dt_ms": 0.10096243660443051,
+      "job_size_bytes": 162,
+      "arrival_time": 3,
+      "dt": 0,
+      "job_size": 162
+    },
+    {
+      "job_id": 83,
+      "arrival_time_ms": 2.7040844202394636,
+      "dt_ms": 0.04771988970036903,
+      "job_size_bytes": 188,
+      "arrival_time": 3,
+      "dt": 0,
+      "job_size": 188
+    },
+    {
+      "job_id": 84,
+      "arrival_time_ms": 2.7357226897664635,
+      "dt_ms": 0.031638269526999684,
+      "job_size_bytes": 168,
+      "arrival_time": 3,
+      "dt": 0,
+      "job_size": 168
+    },
+    {
+      "job_id": 85,
+      "arrival_time_ms": 2.75801446675896,
+      "dt_ms": 0.02229177699249678,
+      "job_size_bytes": 137,
+      "arrival_time": 3,
+      "dt": 0,
+      "job_size": 137
+    },
+    {
+      "job_id": 86,
+      "arrival_time_ms": 2.8667582924015313,
+      "dt_ms": 0.10874382564257136,
+      "job_size_bytes": 110,
+      "arrival_time": 3,
+      "dt": 0,
+      "job_size": 110
+    },
+    {
+      "job_id": 87,
+      "arrival_time_ms": 2.884952689137162,
+      "dt_ms": 0.01819439673563079,
+      "job_size_bytes": 172,
+      "arrival_time": 3,
+      "dt": 0,
+      "job_size": 172
+    },
+    {
+      "job_id": 88,
+      "arrival_time_ms": 2.9046649610110924,
+      "dt_ms": 0.019712271873930383,
+      "job_size_bytes": 123,
+      "arrival_time": 3,
+      "dt": 0,
+      "job_size": 123
+    },
+    {
+      "job_id": 89,
+      "arrival_time_ms": 2.9135238855651924,
+      "dt_ms": 0.008858924554100076,
+      "job_size_bytes": 143,
+      "arrival_time": 3,
+      "dt": 0,
+      "job_size": 143
+    },
+    {
+      "job_id": 90,
+      "arrival_time_ms": 3.0005542536168837,
+      "dt_ms": 0.08703036805169125,
+      "job_size_bytes": 106,
+      "arrival_time": 3,
+      "dt": 0,
+      "job_size": 106
+    },
+    {
+      "job_id": 91,
+      "arrival_time_ms": 3.0288059121795796,
+      "dt_ms": 0.028251658562696125,
+      "job_size_bytes": 156,
+      "arrival_time": 3,
+      "dt": 0,
+      "job_size": 156
+    },
+    {
+      "job_id": 92,
+      "arrival_time_ms": 3.068103140905993,
+      "dt_ms": 0.03929722872641314,
+      "job_size_bytes": 134,
+      "arrival_time": 3,
+      "dt": 0,
+      "job_size": 134
+    },
+    {
+      "job_id": 93,
+      "arrival_time_ms": 3.07403896808462,
+      "dt_ms": 0.0059358271786271065,
+      "job_size_bytes": 167,
+      "arrival_time": 3,
+      "dt": 0,
+      "job_size": 167
+    },
+    {
+      "job_id": 94,
+      "arrival_time_ms": 3.154719324845069,
+      "dt_ms": 0.0806803567604492,
+      "job_size_bytes": 165,
+      "arrival_time": 3,
+      "dt": 0,
+      "job_size": 165
+    },
+    {
+      "job_id": 95,
+      "arrival_time_ms": 3.165208655824582,
+      "dt_ms": 0.010489330979512957,
+      "job_size_bytes": 107,
+      "arrival_time": 3,
+      "dt": 0,
+      "job_size": 107
+    },
+    {
+      "job_id": 96,
+      "arrival_time_ms": 3.1841303654780284,
+      "dt_ms": 0.018921709653446372,
+      "job_size_bytes": 102,
+      "arrival_time": 3,
+      "dt": 0,
+      "job_size": 102
+    }
+  ]
+}

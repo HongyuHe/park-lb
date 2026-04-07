@@ -15,9 +15,9 @@ At each attacker step, action `a_t = [a_dt, a_size]` in `[0, 1]^2` is mapped wit
 
 Reward is **oracle gap** (step-level):
 
-- `reward_t = r_oracle_t - r_victim_t`
+- `reward_t = r_oracle_window_t - r_victim_window_t`
 
-where both oracle and victim schedule the same generated workload.
+where the oracle is an exact rolling K-step same-state oracle over the generated arrival window. The default is `K=5`.
 
 ## Files
 
@@ -55,6 +55,7 @@ python -m online.train_adv \
   --total-timesteps 300000 \
   --dt-min 1 --dt-max 500 \
   --size-min 10 --size-max 5000 \
+  --oracle-window 5 \
   --out-dir /nfs/park-load-balance-torch/online/models
 ```
 
@@ -71,6 +72,7 @@ python -m online.generate_adv_traces \
   --adv-model /nfs/park-load-balance-torch/online/models/adv_ppo_lb_YYYYmmdd-HHMMSS.zip \
   --episodes 20 \
   --episode-jobs 1000 \
+  --oracle-window 5 \
   --out-dir /nfs/park-load-balance-torch/online/adv-traces
 ```
 

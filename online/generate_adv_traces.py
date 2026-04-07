@@ -1,3 +1,24 @@
+"""
+Example from the repo root with a trained attacker model:
+.venv/bin/python -m online.generate_adv_traces \
+  --victim-checkpoint runs/victim_clean_v1/best.pt \
+  --adv-model online/models/adv_ppo_lb_YYYYmmdd-HHMMSS.zip \
+  --episodes 20 \
+  --episode-jobs 1000 \
+  --oracle-window 5 \
+  --out-dir online/adv-traces
+
+Example random-only matched baseline:
+.venv/bin/python -m online.generate_adv_traces \
+  --victim-checkpoint runs/victim_clean_v1/best.pt \
+  --no-adv \
+  --episodes 20 \
+  --episode-jobs 1000 \
+  --matched-mode quantile \
+  --benign-ref-dir traces/workload_benign_stable \
+  --out-dir online/adv-traces-random
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -130,6 +151,7 @@ def main() -> None:
     p.add_argument("--size-min", type=float, default=10.0)
     p.add_argument("--size-max", type=float, default=5000.0)
     p.add_argument("--first-job-size", type=int, default=100)
+    p.add_argument("--oracle-window", type=int, default=5)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--out-dir", type=str, default="online/adv-traces")
     p.add_argument("--benign-ref-dir", type=str, default=None)
@@ -154,6 +176,7 @@ def main() -> None:
         size_min=float(args.size_min),
         size_max=float(args.size_max),
         first_job_size=int(args.first_job_size),
+        oracle_window_len=int(args.oracle_window),
         seed=int(args.seed),
     )
 
@@ -169,7 +192,7 @@ def main() -> None:
             raise RuntimeError("--adv-model is required unless --no-adv is set")
         adv_model = PPO.load(str(args.adv_model))
 
-    # RL-attacker traces
+    #* RL-attacker traces
     if adv_model is not None:
         for ep in range(int(args.episodes)):
             obs, _ = env.reset(seed=int(args.seed + ep))
@@ -181,7 +204,7 @@ def main() -> None:
             _write_trace_csv(str(rl_attacker_dir / f"episode_{ep:04d}.csv"), jobs)
             _write_trace_json(str(rl_attacker_dir / f"episode_{ep:04d}.json"), jobs, kind="rl_attacker")
 
-    # random matched baseline
+    #* Random matched baseline
     matched_stats = None
     if str(args.matched_mode) == "attacker_bounds":
         dt_low = float(args.dt_min)
@@ -225,6 +248,7 @@ def main() -> None:
         "adv_model": str(args.adv_model) if args.adv_model else None,
         "seed": int(args.seed),
         "episode_jobs": int(args.episode_jobs),
+        "oracle_window": int(args.oracle_window),
         "benign_ref_dir": str(args.benign_ref_dir) if args.benign_ref_dir else None,
         "matched_mode": str(args.matched_mode),
         "matched_q_low": float(args.matched_q_low),

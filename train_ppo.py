@@ -227,12 +227,35 @@ def main() -> None:
                 f"iter={it} eval_mean_reward={score:.3f} "
                 f"eval_mean_reward_per_job={score_per_job:.6f}"
             )
+            model_state = model.state_dict()
+            optimizer_state = opt.state_dict()
             ckpt_payload = {
-                "model": model.state_dict(),
+                "checkpoint_format_version": 2,
+                "model": model_state,
+                "model_state_dict": model_state,
+                "optimizer": optimizer_state,
+                "optimizer_state_dict": optimizer_state,
+                "entropy_weight": float(args.ent_coef),
+                "entropy_state": {
+                    "type": "static_ent_coef",
+                    "ent_coef": float(args.ent_coef),
+                    "adaptive": False,
+                },
                 "config": vars(args),
                 "eval_mean_reward": score,
                 "eval_mean_reward_per_job": score_per_job,
                 "iter": it,
+                "training_state": {
+                    "iter": int(it),
+                    "best_score_per_job_before_update": float(best_score_per_job),
+                    "lr": float(args.lr),
+                    "gamma": float(args.gamma),
+                    "gae_lambda": float(args.gae_lambda),
+                    "clip": float(args.clip),
+                    "vf_coef": float(args.vf_coef),
+                    "ent_coef": float(args.ent_coef),
+                    "entropy_weight": float(args.ent_coef),
+                },
             }
             torch.save(ckpt_payload, os.path.join(args.save_dir, f"checkpoint_{it:04d}.pt"))
             if float(score_per_job) > float(best_score_per_job):

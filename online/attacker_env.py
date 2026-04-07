@@ -8,7 +8,7 @@ import numpy as np
 import torch
 from gymnasium import spaces
 
-from online.sim_core import LoadBalanceSystem, oracle_action_for_obs
+from online.sim_core import LoadBalanceSystem, exact_k_step_oracle_reward
 from train_ppo import ActorCritic
 
 
@@ -45,7 +45,7 @@ class OnlineTraceAttackerEnv(gym.Env):
       a[1] in [0,1] -> next job size via log mapping
 
     Reward:
-      oracle_gap = oracle_total_reward_step - victim_total_reward_step
+      rolling_oracle_gap = oracle_k_step_reward - victim_k_step_reward
     """
 
     metadata = {"render_modes": ["human", None]}
@@ -63,6 +63,7 @@ class OnlineTraceAttackerEnv(gym.Env):
         size_min: float = 10.0,
         size_max: float = 5000.0,
         first_job_size: int = 100,
+        oracle_window_len: int = 5,
         seed: int = 42,
     ) -> None:
         super().__init__()
@@ -84,24 +85,28 @@ class OnlineTraceAttackerEnv(gym.Env):
         self.size_min = float(size_min)
         self.size_max = float(size_max)
         self.first_job_size = int(first_job_size)
+        self.oracle_window_len = int(oracle_window_len)
+        if self.oracle_window_len <= 0:
+            raise ValueError("oracle_window_len must be positive")
 
         self.action_space = spaces.Box(low=0.0, high=1.0, shape=(2,), dtype=np.float32)
-        # victim_obs + oracle_obs + prev_action(2) + [progress, last_gap]
-        obs_dim = 2 * (self.num_servers + 1) + 4
+        #* victim_obs + prev_action(2) + [progress, last_gap]
+        obs_dim = (self.num_servers + 1) + 4
         self.observation_space = spaces.Box(low=-np.inf, high=np.inf, shape=(obs_dim,), dtype=np.float32)
 
         self.np_random = np.random.RandomState(int(seed))
         self.victim_policy = FixedVictimPolicy(checkpoint_path=victim_checkpoint, num_servers=self.num_servers)
 
         self.victim_sys = LoadBalanceSystem(service_rates=self.service_rates, obs_high=self.obs_high)
-        self.oracle_sys = LoadBalanceSystem(service_rates=self.service_rates, obs_high=self.obs_high)
 
         self._step_idx = 0
         self._prev_action = np.array([0.5, 0.5], dtype=np.float32)
         self._last_gap = 0.0
         self._trace_jobs: list[dict[str, int]] = []
         self._victim_obs = np.zeros((self.num_servers + 1,), dtype=np.float32)
-        self._oracle_obs = np.zeros((self.num_servers + 1,), dtype=np.float32)
+        self._snapshot_hist: list[LoadBalanceSystem] = []
+        self._future_arrival_hist: list[tuple[int | None, int | None]] = []
+        self._victim_reward_hist: list[float] = []
 
     def seed(self, seed: int | None = None):
         if seed is None:
@@ -113,7 +118,6 @@ class OnlineTraceAttackerEnv(gym.Env):
         obs = np.concatenate(
             [
                 self._victim_obs.astype(np.float32),
-                self._oracle_obs.astype(np.float32),
                 self._prev_action.astype(np.float32),
                 np.asarray([progress, float(self._last_gap)], dtype=np.float32),
             ]
@@ -132,7 +136,9 @@ class OnlineTraceAttackerEnv(gym.Env):
         self._trace_jobs = [{"arrival_time": 0, "job_size": int(self.first_job_size)}]
 
         self._victim_obs = self.victim_sys.reset(first_job_size=int(self.first_job_size), first_arrival_time=0)
-        self._oracle_obs = self.oracle_sys.reset(first_job_size=int(self.first_job_size), first_arrival_time=0)
+        self._snapshot_hist = []
+        self._future_arrival_hist = []
+        self._victim_reward_hist = []
 
         return self._build_obs(), {}
 
@@ -154,36 +160,50 @@ class OnlineTraceAttackerEnv(gym.Env):
         next_size = int(size) if has_next else None
 
         victim_act = int(self.victim_policy.act(self._victim_obs))
-        oracle_act = int(oracle_action_for_obs(self._oracle_obs, self.service_rates))
 
         prev_t = int(self.victim_sys.curr_time)
+        victim_snapshot = self.victim_sys.clone()
         self._victim_obs, r_victim, done_v, info_v = self.victim_sys.dispatch(
             victim_act, next_arrival_dt=next_dt, next_job_size=next_size
-        )
-        self._oracle_obs, r_oracle, done_o, info_o = self.oracle_sys.dispatch(
-            oracle_act, next_arrival_dt=next_dt, next_job_size=next_size
         )
 
         if has_next:
             self._trace_jobs.append({"arrival_time": int(prev_t + dt), "job_size": int(size)})
 
-        gap = float(r_oracle - r_victim)
+        self._snapshot_hist.append(victim_snapshot)
+        self._future_arrival_hist.append((next_dt, next_size))
+        self._victim_reward_hist.append(float(r_victim))
+
+        window_end = int(len(self._victim_reward_hist))
+        window_start = max(0, window_end - int(self.oracle_window_len))
+        oracle_result = exact_k_step_oracle_reward(
+            snapshot=self._snapshot_hist[int(window_start)],
+            future_arrivals=self._future_arrival_hist[int(window_start) : int(window_end)],
+            num_servers=self.num_servers,
+        )
+        r_oracle = float(oracle_result.reward)
+        r_protocol = float(sum(self._victim_reward_hist[int(window_start) : int(window_end)]))
+        gap = float(r_oracle - r_protocol)
         self._last_gap = float(gap)
         self._prev_action = a_clipped.astype(np.float32)
         self._step_idx += 1
 
-        done = bool(done_v or done_o or (self._step_idx >= self.episode_jobs))
+        done = bool(done_v or (self._step_idx >= self.episode_jobs))
 
         info = {
             "oracle/r_opt": float(r_oracle),
-            "oracle/r_protocol": float(r_victim),
+            "oracle/r_protocol": float(r_protocol),
             "oracle/gap": float(gap),
+            "oracle/window_len": int(oracle_result.horizon),
+            "oracle/window_start": int(window_start),
+            "oracle/best_first_action": int(oracle_result.actions[0]) if len(oracle_result.actions) > 0 else -1,
+            "protocol/action": int(victim_act),
+            "protocol/step_reward": float(r_victim),
             "env/reward": float(gap),
             "trace/next_dt": int(dt),
             "trace/next_size": int(size),
             "trace/num_jobs": int(len(self._trace_jobs)),
             "sim/victim_time": int(info_v.get("curr_time", 0)),
-            "sim/oracle_time": int(info_o.get("curr_time", 0)),
         }
 
         return self._build_obs(), float(gap), bool(done), False, info

@@ -19,6 +19,13 @@ class Job:
     finish_time: int = -1
 
 
+@dataclass(frozen=True)
+class KStepOracleResult:
+    reward: float
+    actions: tuple[int, ...]
+    horizon: int
+
+
 class Server:
     def __init__(self, server_id: int, service_rate: float, curr_time_ref: list[int]) -> None:
         self.server_id = int(server_id)
@@ -30,6 +37,17 @@ class Server:
     def reset(self) -> None:
         self.queue.clear()
         self.curr_job = None
+
+    def clone(self, curr_time_ref: list[int], job_map: dict[int, Job]) -> "Server":
+        cloned = Server(self.server_id, self.service_rate, curr_time_ref)
+        for job in self.queue:
+            cloned_job = _clone_job(job, job_map)
+            cloned_job.server = cloned
+            cloned.queue.append(cloned_job)
+        if self.curr_job is not None:
+            cloned.curr_job = _clone_job(self.curr_job, job_map)
+            cloned.curr_job.server = cloned
+        return cloned
 
     @property
     def curr_time(self) -> int:
@@ -48,6 +66,19 @@ class Server:
             self.curr_job = job
             return job
         return None
+
+
+def _clone_job(job: Job, job_map: dict[int, Job]) -> Job:
+    key = int(id(job))
+    if key not in job_map:
+        job_map[key] = Job(
+            size=int(job.size),
+            arrival_time=int(job.arrival_time),
+            server=None,
+            start_time=int(job.start_time),
+            finish_time=int(job.finish_time),
+        )
+    return job_map[key]
 
 
 class LoadBalanceSystem:
@@ -81,6 +112,33 @@ class LoadBalanceSystem:
 
         t, _eid, obj = heapq.heappop(self.timeline)
         return int(t), obj
+
+    def clone(self) -> "LoadBalanceSystem":
+        cloned = LoadBalanceSystem(service_rates=list(self.service_rates), obs_high=float(self.obs_high))
+        cloned._curr_time_ref[0] = int(self.curr_time)
+        cloned._event_counter = int(self._event_counter)
+        cloned.finished_jobs = int(self.finished_jobs)
+
+        job_map: dict[int, Job] = {}
+        cloned.servers = [server.clone(cloned._curr_time_ref, job_map) for server in self.servers]
+
+        if self.incoming_job is not None:
+            cloned.incoming_job = _clone_job(self.incoming_job, job_map)
+            if self.incoming_job.server is not None:
+                cloned.incoming_job.server = cloned.servers[int(self.incoming_job.server.server_id)]
+        else:
+            cloned.incoming_job = None
+
+        cloned.timeline = []
+        for t, eid, obj in self.timeline:
+            if isinstance(obj, Job):
+                cloned_obj = _clone_job(obj, job_map)
+                if obj.server is not None:
+                    cloned_obj.server = cloned.servers[int(obj.server.server_id)]
+            else:
+                cloned_obj = obj
+            cloned.timeline.append((int(t), int(eid), cloned_obj))
+        return cloned
 
     def reset(self, *, first_job_size: int, first_arrival_time: int = 0) -> np.ndarray:
         self._curr_time_ref[0] = int(first_arrival_time)
@@ -182,6 +240,61 @@ def oracle_action_for_obs(obs: np.ndarray, service_rates: list[float]) -> int:
             best_eta = eta
             best_idx = i
     return int(best_idx)
+
+
+def exact_k_step_oracle_reward(
+    *,
+    snapshot: LoadBalanceSystem,
+    future_arrivals: list[tuple[int | None, int | None]],
+    num_servers: int | None = None,
+) -> KStepOracleResult:
+    horizon = int(len(future_arrivals))
+    if horizon <= 0:
+        return KStepOracleResult(reward=0.0, actions=tuple(), horizon=0)
+
+    action_count = int(num_servers if num_servers is not None else snapshot.num_servers)
+    if action_count <= 0:
+        raise ValueError("num_servers must be positive")
+
+    best_reward = float("-inf")
+    best_actions: tuple[int, ...] | None = None
+
+    def dfs(depth: int, system: LoadBalanceSystem, total_reward: float, actions: tuple[int, ...]) -> None:
+        nonlocal best_reward, best_actions
+
+        if depth >= horizon:
+            if best_actions is None or float(total_reward) > float(best_reward):
+                best_reward = float(total_reward)
+                best_actions = tuple(actions)
+            return
+
+        if best_actions is not None and float(total_reward) <= float(best_reward):
+            return
+
+        next_arrival_dt, next_job_size = future_arrivals[int(depth)]
+        for act in range(action_count):
+            branch = system.clone()
+            try:
+                _obs, reward, done, _info = branch.dispatch(
+                    int(act),
+                    next_arrival_dt=next_arrival_dt,
+                    next_job_size=next_job_size,
+                )
+            except RuntimeError:
+                continue
+            if bool(done) and int(depth) < horizon - 1:
+                continue
+            dfs(
+                int(depth) + 1,
+                branch,
+                float(total_reward) + float(reward),
+                actions + (int(act),),
+            )
+
+    dfs(0, snapshot.clone(), 0.0, tuple())
+    if best_actions is None:
+        raise RuntimeError("no valid action sequence found for K-step oracle")
+    return KStepOracleResult(reward=float(best_reward), actions=tuple(best_actions), horizon=horizon)
 
 
 def parse_job_trace(path: str) -> list[dict[str, int]]:

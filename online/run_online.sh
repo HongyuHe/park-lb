@@ -17,6 +17,7 @@ NUM_SERVERS="${NUM_SERVERS:-10}"
 EPISODE_JOBS="${EPISODE_JOBS:-1000}"
 EPISODES="${EPISODES:-20}"
 SEED="${SEED:-42}"
+ORACLE_WINDOW="${ORACLE_WINDOW:-5}"
 
 DT_MIN="${DT_MIN:-1}"
 DT_MAX="${DT_MAX:-500}"
@@ -129,6 +130,7 @@ echo "[2/5] Train RL attacker"
   --dt-max "$DT_MAX" \
   --size-min "$SIZE_MIN" \
   --size-max "$SIZE_MAX" \
+  --oracle-window "$ORACLE_WINDOW" \
   --total-timesteps "$TOTAL_TIMESTEPS" \
   --n-steps "$N_STEPS" \
   --batch-size "$BATCH_SIZE" \
@@ -154,6 +156,7 @@ echo "[3/5] Generate adversarial + random traces"
   --dt-max "$DT_MAX" \
   --size-min "$SIZE_MIN" \
   --size-max "$SIZE_MAX" \
+  --oracle-window "$ORACLE_WINDOW" \
   --matched-mode "$RANDOM_MATCHED_MODE" \
   --benign-ref-dir "$CLEAN_DIR" \
   --matched-q-low 0.01 \
