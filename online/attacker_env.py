@@ -58,6 +58,7 @@ class OnlineTraceAttackerEnv(gym.Env):
         service_rates: list[float] | None = None,
         episode_jobs: int = 1000,
         obs_high: float = 500000.0,
+        reward_time_scale: float = 1000.0,
         dt_min: float = 1.0,
         dt_max: float = 500.0,
         size_min: float = 10.0,
@@ -79,6 +80,9 @@ class OnlineTraceAttackerEnv(gym.Env):
         self.service_rates = [float(x) for x in service_rates]
         self.episode_jobs = int(episode_jobs)
         self.obs_high = float(obs_high)
+        self.reward_time_scale = float(reward_time_scale)
+        if self.reward_time_scale <= 0:
+            raise ValueError("reward_time_scale must be positive")
 
         self.dt_min = float(dt_min)
         self.dt_max = float(dt_max)
@@ -97,7 +101,11 @@ class OnlineTraceAttackerEnv(gym.Env):
         self.np_random = np.random.RandomState(int(seed))
         self.victim_policy = FixedVictimPolicy(checkpoint_path=victim_checkpoint, num_servers=self.num_servers)
 
-        self.victim_sys = LoadBalanceSystem(service_rates=self.service_rates, obs_high=self.obs_high)
+        self.victim_sys = LoadBalanceSystem(
+            service_rates=self.service_rates,
+            obs_high=self.obs_high,
+            reward_time_scale=self.reward_time_scale,
+        )
 
         self._step_idx = 0
         self._prev_action = np.array([0.5, 0.5], dtype=np.float32)

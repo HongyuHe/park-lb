@@ -84,12 +84,19 @@ def _clone_job(job: Job, job_map: dict[int, Job]) -> Job:
 class LoadBalanceSystem:
     """A controllable load-balance simulator that accepts external job arrivals."""
 
-    def __init__(self, service_rates: list[float], obs_high: float = 500000.0) -> None:
+    def __init__(
+        self,
+        service_rates: list[float],
+        obs_high: float = 500000.0,
+        reward_time_scale: float = 1000.0,
+    ) -> None:
         self.service_rates = [float(x) for x in service_rates]
         self.num_servers = len(self.service_rates)
         self.obs_high = float(obs_high)
+        self.reward_time_scale = float(reward_time_scale)
+        if self.reward_time_scale <= 0:
+            raise ValueError("reward_time_scale must be positive")
 
-        # Mutable single-element list to provide reference semantics.
         self._curr_time_ref = [0]
         self.servers = [Server(i, self.service_rates[i], self._curr_time_ref) for i in range(self.num_servers)]
         self.timeline: list[tuple[int, int, Any]] = []
@@ -114,7 +121,11 @@ class LoadBalanceSystem:
         return int(t), obj
 
     def clone(self) -> "LoadBalanceSystem":
-        cloned = LoadBalanceSystem(service_rates=list(self.service_rates), obs_high=float(self.obs_high))
+        cloned = LoadBalanceSystem(
+            service_rates=list(self.service_rates),
+            obs_high=float(self.obs_high),
+            reward_time_scale=float(self.reward_time_scale),
+        )
         cloned._curr_time_ref[0] = int(self.curr_time)
         cloned._event_counter = int(self._event_counter)
         cloned.finished_jobs = int(self.finished_jobs)
@@ -176,14 +187,12 @@ class LoadBalanceSystem:
         if act < 0 or act >= self.num_servers:
             raise ValueError(f"invalid action {action}")
 
-        # Schedule incoming job.
         self.servers[act].schedule(self.incoming_job)
         running = self.servers[act].process()
         if running is not None:
             self._push_event(running.finish_time, running)
         self.incoming_job = None
 
-        # Inject next external arrival event if provided.
         if next_arrival_dt is not None:
             if next_job_size is None:
                 raise ValueError("next_job_size required when next_arrival_dt is set")
@@ -199,11 +208,11 @@ class LoadBalanceSystem:
                 num_active_jobs += len(s.queue)
                 if s.curr_job is not None and s.curr_job.finish_time >= self.curr_time:
                     num_active_jobs += 1
-            reward -= float((new_time - self.curr_time) * num_active_jobs)
+            elapsed_time = float(new_time - self.curr_time) / float(self.reward_time_scale)
+            reward -= float(elapsed_time * num_active_jobs)
             self._curr_time_ref[0] = int(new_time)
 
             if isinstance(obj, int):
-                # Next external arrival, stop and ask scheduler.
                 self.incoming_job = Job(size=int(obj), arrival_time=self.curr_time)
                 break
 

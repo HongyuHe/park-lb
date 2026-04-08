@@ -85,7 +85,7 @@ class LoadBalanceTorchEnv(gym.Env):
 
     Observation: [server_0_load, ..., server_n_load, incoming_job_size]
     Action: discrete server index
-    Reward: negative active-job-time since previous decision
+    Reward: negative active-job-seconds since previous decision
     """
 
     metadata = {"render_modes": ["human", None]}
@@ -99,6 +99,7 @@ class LoadBalanceTorchEnv(gym.Env):
         job_size_pareto_scale: float = 100.0,
         job_interval: float = 55.0,
         obs_high: float = 500000.0,
+        reward_time_scale: float = 1000.0,
         seed: int = 42,
         workload_trace_path: str | None = None,
         workload_trace_dir: str | None = None,
@@ -120,9 +121,12 @@ class LoadBalanceTorchEnv(gym.Env):
         self.job_size_pareto_scale = float(job_size_pareto_scale)
         self.job_interval = float(job_interval)
         self.obs_high = float(obs_high)
+        self.reward_time_scale = float(reward_time_scale)
         self.workload_trace_path = str(workload_trace_path) if workload_trace_path else None
         self.workload_trace_dir = str(workload_trace_dir) if workload_trace_dir else None
         self.trace_select_mode = str(trace_select_mode)
+        if self.reward_time_scale <= 0:
+            raise ValueError("reward_time_scale must be positive")
         if self.trace_select_mode not in ("random", "round_robin"):
             raise ValueError("trace_select_mode must be one of: random, round_robin")
 
@@ -332,7 +336,8 @@ class LoadBalanceTorchEnv(gym.Env):
                 if s.curr_job is not None and s.curr_job.finish_time >= self.wall_time.curr_time:
                     num_active_jobs += 1
 
-            reward -= float((new_time - self.wall_time.curr_time) * num_active_jobs)
+            elapsed_time = float(new_time - self.wall_time.curr_time) / float(self.reward_time_scale)
+            reward -= float(elapsed_time * num_active_jobs)
             self.wall_time.update(new_time)
 
             if isinstance(obj, int):

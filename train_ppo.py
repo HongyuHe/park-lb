@@ -182,6 +182,7 @@ def main() -> None:
     p.add_argument("--job-size-pareto-scale", type=float, default=100.0)
     p.add_argument("--job-interval", type=float, default=55.0)
     p.add_argument("--obs-high", type=float, default=500000.0)
+    p.add_argument("--reward-time-scale", type=float, default=1000.0)
     p.add_argument("--workload-trace-dir", type=str, default=None)
     p.add_argument("--workload-trace-path", type=str, default=None)
     p.add_argument("--trace-select-mode", type=str, default="random", choices=["random", "round_robin"])
@@ -195,6 +196,7 @@ def main() -> None:
     p.add_argument("--clip", type=float, default=0.2)
     p.add_argument("--vf-coef", type=float, default=0.5)
     p.add_argument("--ent-coef", type=float, default=0.01)
+    p.add_argument("--normalize-value-loss", type=int, default=1, choices=[0, 1])
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--hidden", type=int, default=128)
     p.add_argument("--eval-every", type=int, default=10)
@@ -219,6 +221,7 @@ def main() -> None:
         job_size_pareto_scale=float(args.job_size_pareto_scale),
         job_interval=float(args.job_interval),
         obs_high=float(args.obs_high),
+        reward_time_scale=float(args.reward_time_scale),
         seed=int(args.seed),
         workload_trace_dir=args.workload_trace_dir,
         workload_trace_path=args.workload_trace_path,
@@ -262,11 +265,14 @@ def main() -> None:
         loss_values: list[float] = []
         policy_loss_values: list[float] = []
         value_loss_values: list[float] = []
+        raw_value_loss_values: list[float] = []
         entropy_values: list[float] = []
         ratio_values: list[float] = []
         approx_kl_values: list[float] = []
         clip_frac_values: list[float] = []
         grad_norm_values: list[float] = []
+        value_target_std = float(batch.ret.detach().std(unbiased=False).item())
+        value_loss_scale = max(value_target_std, 1e-8)
         for _ in range(int(args.ppo_epochs)):
             np.random.shuffle(idx)
             for start in range(0, n, int(args.mini_batch)):
@@ -282,7 +288,11 @@ def main() -> None:
                 surr2 = torch.clamp(ratio, 1.0 - float(args.clip), 1.0 + float(args.clip)) * batch.adv[mb]
                 policy_loss = -torch.min(surr1, surr2).mean()
 
-                value_loss = ((v - batch.ret[mb]) ** 2).mean()
+                raw_value_loss = ((v - batch.ret[mb]) ** 2).mean()
+                if int(args.normalize_value_loss) != 0:
+                    value_loss = raw_value_loss / float(value_loss_scale * value_loss_scale)
+                else:
+                    value_loss = raw_value_loss
                 loss = policy_loss + float(args.vf_coef) * value_loss - float(args.ent_coef) * entropy
 
                 opt.zero_grad()
@@ -301,6 +311,7 @@ def main() -> None:
                     approx_kl_values.append(float(approx_kl.item()))
                     clip_frac_values.append(float(clip_frac.item()))
                     grad_norm_values.append(float(grad_norm.item() if hasattr(grad_norm, "item") else grad_norm))
+                    raw_value_loss_values.append(float(raw_value_loss.item()))
 
         if wandb_run is not None:
             rewards_np = batch.rew.detach().cpu().numpy()
@@ -315,10 +326,14 @@ def main() -> None:
                     "train/rollout_reward_std": float(np.std(rewards_np)),
                     "train/rollout_done_count": int(np.sum(done_np)),
                     "train/return_mean": float(batch.ret.detach().cpu().mean().item()),
+                    "train/return_std": float(value_target_std),
                     "train/adv_mean": float(batch.adv.detach().cpu().mean().item()),
                     "train/loss/total": _mean(loss_values),
                     "train/loss/policy": _mean(policy_loss_values),
                     "train/loss/value": _mean(value_loss_values),
+                    "train/loss/value_raw": _mean(raw_value_loss_values),
+                    "train/policy_loss": _mean(policy_loss_values),
+                    "train/value_loss": _mean(value_loss_values),
                     "train/entropy": _mean(entropy_values),
                     "train/ratio_mean": _mean(ratio_values),
                     "train/approx_kl": _mean(approx_kl_values),
@@ -326,6 +341,8 @@ def main() -> None:
                     "train/grad_norm": _mean(grad_norm_values),
                     "train/lr": float(args.lr),
                     "train/entropy_weight": float(args.ent_coef),
+                    "train/reward_time_scale": float(args.reward_time_scale),
+                    "train/normalize_value_loss": int(args.normalize_value_loss),
                     "train/time_ms": float((time.perf_counter() - train_start_time) * 1000.0),
                 },
                 step=int(it),
@@ -365,6 +382,8 @@ def main() -> None:
                     "vf_coef": float(args.vf_coef),
                     "ent_coef": float(args.ent_coef),
                     "entropy_weight": float(args.ent_coef),
+                    "reward_time_scale": float(args.reward_time_scale),
+                    "normalize_value_loss": int(args.normalize_value_loss),
                 },
             }
             torch.save(ckpt_payload, os.path.join(args.save_dir, f"checkpoint_{it:04d}.pt"))
@@ -374,6 +393,7 @@ def main() -> None:
                         "train/iter": int(it),
                         "eval/mean_reward": float(score),
                         "eval/mean_reward_per_job": float(score_per_job),
+                        "eval/reward_per_job": float(score_per_job),
                         "checkpoint/saved": 1,
                         "checkpoint/iter": int(it),
                     },

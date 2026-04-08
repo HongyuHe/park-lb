@@ -56,41 +56,37 @@ if [[ -z "$ADV_MODEL" ]] || [[ ! -f "$ADV_MODEL" ]]; then
   exit 1
 fi
 
-SR_ARGS=()
-if [[ -n "$SERVICE_RATES" ]]; then
-  SR_ARGS+=(--service-rates "$SERVICE_RATES")
-fi
-
-DETERMINISTIC_ARGS=()
-if [[ "$DETERMINISTIC" == "1" ]]; then
-  DETERMINISTIC_ARGS+=(--deterministic)
-fi
-
-BENIGN_ARGS=()
-if [[ -n "$BENIGN_REF_DIR" ]]; then
-  BENIGN_ARGS+=(--benign-ref-dir "$BENIGN_REF_DIR")
-fi
-
 mkdir -p "$OUT_DIR"
 
-"$PYTHON_BIN" -m online.generate_adv_traces \
-  --victim-checkpoint "$VICTIM_CKPT" \
-  --adv-model "$ADV_MODEL" \
-  --episodes "$EPISODES" \
-  --num-servers "$NUM_SERVERS" \
-  --episode-jobs "$EPISODE_JOBS" \
-  --obs-high "$OBS_HIGH" \
-  --dt-min "$DT_MIN" \
-  --dt-max "$DT_MAX" \
-  --size-min "$SIZE_MIN" \
-  --size-max "$SIZE_MAX" \
-  --first-job-size "$FIRST_JOB_SIZE" \
-  --oracle-window "$ORACLE_WINDOW" \
-  --matched-mode "$MATCHED_MODE" \
-  --matched-q-low "$MATCHED_Q_LOW" \
-  --matched-q-high "$MATCHED_Q_HIGH" \
-  --seed "$SEED" \
-  --out-dir "$OUT_DIR" \
-  "${DETERMINISTIC_ARGS[@]}" \
-  "${BENIGN_ARGS[@]}" \
-  "${SR_ARGS[@]}"
+CMD=(
+  "$PYTHON_BIN" -m online.generate_adv_traces
+  --victim-checkpoint "$VICTIM_CKPT"
+  --adv-model "$ADV_MODEL"
+  --episodes "$EPISODES"
+  --num-servers "$NUM_SERVERS"
+  --episode-jobs "$EPISODE_JOBS"
+  --obs-high "$OBS_HIGH"
+  --dt-min "$DT_MIN"
+  --dt-max "$DT_MAX"
+  --size-min "$SIZE_MIN"
+  --size-max "$SIZE_MAX"
+  --first-job-size "$FIRST_JOB_SIZE"
+  --oracle-window "$ORACLE_WINDOW"
+  --matched-mode "$MATCHED_MODE"
+  --matched-q-low "$MATCHED_Q_LOW"
+  --matched-q-high "$MATCHED_Q_HIGH"
+  --seed "$SEED"
+  --out-dir "$OUT_DIR"
+)
+
+if [[ "$DETERMINISTIC" == "1" ]]; then
+  CMD+=(--deterministic)
+fi
+if [[ -n "$BENIGN_REF_DIR" ]]; then
+  CMD+=(--benign-ref-dir "$BENIGN_REF_DIR")
+fi
+if [[ -n "$SERVICE_RATES" ]]; then
+  CMD+=(--service-rates "$SERVICE_RATES")
+fi
+
+"${CMD[@]}"

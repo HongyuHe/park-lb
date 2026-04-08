@@ -31,6 +31,14 @@ def _mean(values: list[float]) -> float:
     return float(np.mean(values))
 
 
+def _has_tensorboard() -> bool:
+    try:
+        import tensorboard as _tensorboard
+    except Exception:
+        return False
+    return _tensorboard is not None
+
+
 def _init_wandb(args: argparse.Namespace, config: dict):
     if str(args.wandb_mode) == "disabled":
         return None
@@ -47,9 +55,13 @@ def _init_wandb(args: argparse.Namespace, config: dict):
         tags=_parse_wandb_tags(args.wandb_tags),
         group=args.wandb_group,
         dir=args.wandb_dir,
+        sync_tensorboard=bool(config.get("tensorboard_available", False)),
         config=config,
     )
     wandb.define_metric("train/timesteps")
+    wandb.define_metric("train/*", step_metric="train/timesteps")
+    wandb.define_metric("eval/*", step_metric="train/timesteps")
+    wandb.define_metric("time/*", step_metric="train/timesteps")
     wandb.define_metric("rollout/*", step_metric="train/timesteps")
     wandb.define_metric("oracle/*", step_metric="train/timesteps")
     wandb.define_metric("protocol/*", step_metric="train/timesteps")
@@ -67,17 +79,68 @@ def _make_wandb_callback(base_callback_cls, wandb_run, log_freq: int):
             self.start_time = time.perf_counter()
             self.rewards: list[float] = []
             self.episode_rewards: list[float] = []
+            self.episode_lengths: list[float] = []
             self.values: dict[str, list[float]] = {
                 "oracle/r_opt": [],
                 "oracle/r_protocol": [],
                 "oracle/gap": [],
                 "oracle/window_len": [],
+                "oracle/window_start": [],
+                "oracle/best_first_action": [],
                 "protocol/step_reward": [],
                 "protocol/action": [],
                 "trace/next_dt": [],
                 "trace/next_size": [],
                 "trace/num_jobs": [],
+                "sim/victim_time": [],
             }
+
+        def _log_sb3_metrics(self, payload: dict[str, float | int]) -> None:
+            logger_values = getattr(self.model.logger, "name_to_value", {})
+            if not isinstance(logger_values, dict):
+                return
+            metric_map = {
+                "train/approx_kl": "train/approx_kl",
+                "train/clip_fraction": "train/clip_fraction",
+                "train/clip_range": "train/clip_range",
+                "train/entropy_loss": "train/entropy_loss",
+                "train/explained_variance": "train/explained_variance",
+                "train/learning_rate": "train/learning_rate",
+                "train/loss": "train/loss",
+                "train/policy_gradient_loss": "train/policy_gradient_loss",
+                "train/std": "train/std",
+                "train/value_loss": "train/value_loss",
+                "rollout/ep_len_mean": "rollout/ep_len_mean",
+                "rollout/ep_rew_mean": "rollout/ep_rew_mean",
+                "time/fps": "time/fps",
+                "time/iterations": "time/iterations",
+                "time/time_elapsed": "time/time_elapsed",
+                "time/total_timesteps": "time/total_timesteps",
+                "eval/mean_reward": "eval/mean_reward",
+                "eval/mean_ep_length": "eval/mean_ep_length",
+            }
+            for sb3_key, wandb_key in metric_map.items():
+                if sb3_key not in logger_values:
+                    continue
+                value = logger_values[sb3_key]
+                if value is None:
+                    continue
+                try:
+                    payload[wandb_key] = float(value)
+                except Exception:
+                    continue
+            entropy_loss = logger_values.get("train/entropy_loss")
+            if entropy_loss is not None:
+                try:
+                    payload["train/entropy"] = float(-float(entropy_loss))
+                except Exception:
+                    pass
+            policy_gradient_loss = logger_values.get("train/policy_gradient_loss")
+            if policy_gradient_loss is not None:
+                try:
+                    payload["train/policy_loss"] = float(policy_gradient_loss)
+                except Exception:
+                    pass
 
         def _on_step(self) -> bool:
             rewards = self.locals.get("rewards", [])
@@ -96,23 +159,31 @@ def _make_wandb_callback(base_callback_cls, wandb_run, log_freq: int):
                 episode = info.get("episode")
                 if isinstance(episode, dict) and episode.get("r") is not None:
                     self.episode_rewards.append(float(episode["r"]))
+                    if episode.get("l") is not None:
+                        self.episode_lengths.append(float(episode["l"]))
 
             if int(self.num_timesteps) - int(self.last_log_step) >= int(self.log_freq):
                 payload = {
                     "train/timesteps": int(self.num_timesteps),
                     "rollout/reward_mean": _mean(self.rewards),
+                    "rollout/reward_sum": float(np.sum(self.rewards)) if len(self.rewards) > 0 else float("nan"),
+                    "rollout/reward_std": float(np.std(self.rewards)) if len(self.rewards) > 0 else float("nan"),
                     "rollout/reward_count": int(len(self.rewards)),
                     "rollout/episode_reward_mean": _mean(self.episode_rewards),
+                    "rollout/episode_reward_std": float(np.std(self.episode_rewards)) if len(self.episode_rewards) > 0 else float("nan"),
                     "rollout/episode_count": int(len(self.episode_rewards)),
-                    "train/time_ms": float((time.perf_counter() - self.start_time) * 1000.0),
+                    "rollout/episode_length_mean": _mean(self.episode_lengths),
+                    "time/wall_clock_ms": float((time.perf_counter() - self.start_time) * 1000.0),
                 }
                 for key, buf in self.values.items():
                     payload[f"{key}_mean"] = _mean(buf)
                     payload[f"{key}_last"] = float(buf[-1]) if len(buf) > 0 else float("nan")
+                self._log_sb3_metrics(payload)
                 wandb_run.log(payload, step=int(self.num_timesteps))
                 self.last_log_step = int(self.num_timesteps)
                 self.rewards.clear()
                 self.episode_rewards.clear()
+                self.episode_lengths.clear()
                 for buf in self.values.values():
                     buf.clear()
             return True
@@ -162,12 +233,14 @@ def main() -> None:
     args = p.parse_args()
 
     service_rates = _parse_service_rates(args.service_rates, args.num_servers)
+    tensorboard_available = _has_tensorboard()
     wandb_run = _init_wandb(
         args,
         {
             **vars(args),
             "model_kind": "park_lb_online_attacker",
             "service_rates_parsed": service_rates,
+            "tensorboard_available": bool(tensorboard_available),
         },
     )
 
@@ -199,6 +272,8 @@ def main() -> None:
         oracle_window_len=int(args.oracle_window),
         seed=int(args.seed) + 100000,
     )
+    os.makedirs(args.out_dir, exist_ok=True)
+    tb_log_dir = os.path.join(args.out_dir, "tb")
 
     model = PPO(
         policy="MlpPolicy",
@@ -211,9 +286,9 @@ def main() -> None:
         gamma=0.99,
         gae_lambda=0.95,
         ent_coef=0.0,
+        tensorboard_log=(tb_log_dir if bool(tensorboard_available) else None),
     )
 
-    os.makedirs(args.out_dir, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     model_path = os.path.join(args.out_dir, f"adv_ppo_lb_{stamp}.zip")
     best_model_path = os.path.join(args.out_dir, "best_model.zip")
@@ -271,6 +346,8 @@ def main() -> None:
         "seed": int(args.seed),
         "model_path": str(model_path),
         "best_model_path": str(best_model_path),
+        "tensorboard_dir": (str(tb_log_dir) if bool(tensorboard_available) else None),
+        "tensorboard_available": bool(tensorboard_available),
         "wandb_mode": str(args.wandb_mode),
         "wandb_project": str(args.wandb_project),
         "wandb_name": args.wandb_name,
@@ -282,6 +359,8 @@ def main() -> None:
         wandb_run.summary["checkpoint/model_path"] = str(model_path)
         wandb_run.summary["checkpoint/best_model_path"] = str(best_model_path)
         wandb_run.summary["checkpoint/config_path"] = str(cfg_path)
+        if bool(tensorboard_available):
+            wandb_run.summary["checkpoint/tensorboard_dir"] = str(tb_log_dir)
         wandb_run.summary["train/total_timesteps"] = int(args.total_timesteps)
         wandb_run.finish()
 

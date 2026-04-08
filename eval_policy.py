@@ -26,6 +26,7 @@ def main() -> None:
         job_size_pareto_scale=float(cfg.get("job_size_pareto_scale", 100.0)),
         job_interval=float(cfg.get("job_interval", 55.0)),
         obs_high=float(cfg.get("obs_high", 500000.0)),
+        reward_time_scale=float(cfg.get("reward_time_scale", 1000.0)),
         seed=int(args.seed),
         workload_trace_dir=cfg.get("workload_trace_dir", None),
         workload_trace_path=cfg.get("workload_trace_path", None),
