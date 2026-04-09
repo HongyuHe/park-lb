@@ -12,11 +12,10 @@ if [[ -z "${PYTHON_BIN:-}" ]]; then
   fi
 fi
 
-VICTIM_CKPT="${VICTIM_CKPT:-$ROOT_DIR/pretrained/best.pt}"
+VICTIM_CKPT="${VICTIM_CKPT:-$ROOT_DIR/models/parklb_v1_350k.pt}"
 MODEL_DIR="${MODEL_DIR:-$ROOT_DIR/online/models}"
-ADV_MODEL="${ADV_MODEL:-}"
-OUT_DIR="${OUT_DIR:-$ROOT_DIR/online/adv-traces}"
-BENIGN_REF_DIR="${BENIGN_REF_DIR:-$ROOT_DIR/traces/train}"
+ADV_MODEL="${ADV_MODEL:-$MODEL_DIR/parklb_v1_350k-attacker_win2oracle_best.zip}"
+OUT_DIR="${OUT_DIR:-$ROOT_DIR/online/adv-traces/RL-attacker}"
 
 NUM_SERVERS="${NUM_SERVERS:-10}"
 SERVICE_RATES="${SERVICE_RATES:-}"
@@ -31,9 +30,6 @@ SIZE_MAX="${SIZE_MAX:-5000.0}"
 FIRST_JOB_SIZE="${FIRST_JOB_SIZE:-100}"
 ORACLE_WINDOW="${ORACLE_WINDOW:-5}"
 
-MATCHED_MODE="${MATCHED_MODE:-attacker_bounds}"
-MATCHED_Q_LOW="${MATCHED_Q_LOW:-0.01}"
-MATCHED_Q_HIGH="${MATCHED_Q_HIGH:-0.99}"
 DETERMINISTIC="${DETERMINISTIC:-0}"
 SEED="${SEED:-42}"
 
@@ -43,13 +39,6 @@ if [[ ! -f "$VICTIM_CKPT" ]]; then
   exit 1
 fi
 
-if [[ -z "$ADV_MODEL" ]]; then
-  if [[ -f "$MODEL_DIR/best_model.zip" ]]; then
-    ADV_MODEL="$MODEL_DIR/best_model.zip"
-  else
-    ADV_MODEL="$(ls -1t "$MODEL_DIR"/adv_ppo_lb_*.zip 2>/dev/null | head -n 1 || true)"
-  fi
-fi
 if [[ -z "$ADV_MODEL" ]] || [[ ! -f "$ADV_MODEL" ]]; then
   echo "[error] attacker model not found"
   echo "[hint] set ADV_MODEL=/path/to/adv_ppo_lb_*.zip or train one with scripts/train_rl_attacker.sh"
@@ -72,18 +61,12 @@ CMD=(
   --size-max "$SIZE_MAX"
   --first-job-size "$FIRST_JOB_SIZE"
   --oracle-window "$ORACLE_WINDOW"
-  --matched-mode "$MATCHED_MODE"
-  --matched-q-low "$MATCHED_Q_LOW"
-  --matched-q-high "$MATCHED_Q_HIGH"
   --seed "$SEED"
   --out-dir "$OUT_DIR"
 )
 
 if [[ "$DETERMINISTIC" == "1" ]]; then
   CMD+=(--deterministic)
-fi
-if [[ -n "$BENIGN_REF_DIR" ]]; then
-  CMD+=(--benign-ref-dir "$BENIGN_REF_DIR")
 fi
 if [[ -n "$SERVICE_RATES" ]]; then
   CMD+=(--service-rates "$SERVICE_RATES")

@@ -65,6 +65,8 @@ class OnlineTraceAttackerEnv(gym.Env):
         size_max: float = 5000.0,
         first_job_size: int = 100,
         oracle_window_len: int = 5,
+        compute_oracle_gap: bool = True,
+        include_last_gap: bool = True,
         seed: int = 42,
     ) -> None:
         super().__init__()
@@ -92,10 +94,12 @@ class OnlineTraceAttackerEnv(gym.Env):
         self.oracle_window_len = int(oracle_window_len)
         if self.oracle_window_len <= 0:
             raise ValueError("oracle_window_len must be positive")
+        self.compute_oracle_gap = bool(compute_oracle_gap)
+        self.include_last_gap = bool(include_last_gap)
 
         self.action_space = spaces.Box(low=0.0, high=1.0, shape=(2,), dtype=np.float32)
-        #* victim_obs + prev_action(2) + [progress, last_gap]
-        obs_dim = (self.num_servers + 1) + 4
+        #* victim_obs + prev_action(2) + progress + optional last_gap
+        obs_dim = (self.num_servers + 1) + 3 + (1 if self.include_last_gap else 0)
         self.observation_space = spaces.Box(low=-np.inf, high=np.inf, shape=(obs_dim,), dtype=np.float32)
 
         self.np_random = np.random.RandomState(int(seed))
@@ -123,13 +127,14 @@ class OnlineTraceAttackerEnv(gym.Env):
 
     def _build_obs(self) -> np.ndarray:
         progress = float(self._step_idx) / float(max(1, self.episode_jobs - 1))
-        obs = np.concatenate(
-            [
-                self._victim_obs.astype(np.float32),
-                self._prev_action.astype(np.float32),
-                np.asarray([progress, float(self._last_gap)], dtype=np.float32),
-            ]
-        )
+        parts = [
+            self._victim_obs.astype(np.float32),
+            self._prev_action.astype(np.float32),
+            np.asarray([progress], dtype=np.float32),
+        ]
+        if self.include_last_gap:
+            parts.append(np.asarray([float(self._last_gap)], dtype=np.float32))
+        obs = np.concatenate(parts)
         return obs.astype(np.float32)
 
     def reset(self, *, seed: int | None = None, options: dict | None = None):
@@ -170,7 +175,7 @@ class OnlineTraceAttackerEnv(gym.Env):
         victim_act = int(self.victim_policy.act(self._victim_obs))
 
         prev_t = int(self.victim_sys.curr_time)
-        victim_snapshot = self.victim_sys.clone()
+        victim_snapshot = self.victim_sys.clone() if self.compute_oracle_gap else None
         self._victim_obs, r_victim, done_v, info_v = self.victim_sys.dispatch(
             victim_act, next_arrival_dt=next_dt, next_job_size=next_size
         )
@@ -178,20 +183,31 @@ class OnlineTraceAttackerEnv(gym.Env):
         if has_next:
             self._trace_jobs.append({"arrival_time": int(prev_t + dt), "job_size": int(size)})
 
-        self._snapshot_hist.append(victim_snapshot)
-        self._future_arrival_hist.append((next_dt, next_size))
-        self._victim_reward_hist.append(float(r_victim))
+        if self.compute_oracle_gap:
+            self._snapshot_hist.append(victim_snapshot)
+            self._future_arrival_hist.append((next_dt, next_size))
+            self._victim_reward_hist.append(float(r_victim))
 
-        window_end = int(len(self._victim_reward_hist))
-        window_start = max(0, window_end - int(self.oracle_window_len))
-        oracle_result = exact_k_step_oracle_reward(
-            snapshot=self._snapshot_hist[int(window_start)],
-            future_arrivals=self._future_arrival_hist[int(window_start) : int(window_end)],
-            num_servers=self.num_servers,
-        )
-        r_oracle = float(oracle_result.reward)
-        r_protocol = float(sum(self._victim_reward_hist[int(window_start) : int(window_end)]))
-        gap = float(r_oracle - r_protocol)
+            window_end = int(len(self._victim_reward_hist))
+            window_start = max(0, window_end - int(self.oracle_window_len))
+            oracle_result = exact_k_step_oracle_reward(
+                snapshot=self._snapshot_hist[int(window_start)],
+                future_arrivals=self._future_arrival_hist[int(window_start) : int(window_end)],
+                num_servers=self.num_servers,
+            )
+            r_oracle = float(oracle_result.reward)
+            r_protocol = float(sum(self._victim_reward_hist[int(window_start) : int(window_end)]))
+            gap = float(r_oracle - r_protocol)
+            oracle_window_len = int(oracle_result.horizon)
+            best_first_action = int(oracle_result.actions[0]) if len(oracle_result.actions) > 0 else -1
+        else:
+            window_start = -1
+            r_oracle = 0.0
+            r_protocol = 0.0
+            gap = 0.0
+            oracle_window_len = 0
+            best_first_action = -1
+
         self._last_gap = float(gap)
         self._prev_action = a_clipped.astype(np.float32)
         self._step_idx += 1
@@ -202,9 +218,9 @@ class OnlineTraceAttackerEnv(gym.Env):
             "oracle/r_opt": float(r_oracle),
             "oracle/r_protocol": float(r_protocol),
             "oracle/gap": float(gap),
-            "oracle/window_len": int(oracle_result.horizon),
+            "oracle/window_len": int(oracle_window_len),
             "oracle/window_start": int(window_start),
-            "oracle/best_first_action": int(oracle_result.actions[0]) if len(oracle_result.actions) > 0 else -1,
+            "oracle/best_first_action": int(best_first_action),
             "protocol/action": int(victim_act),
             "protocol/step_reward": float(r_victim),
             "env/reward": float(gap),

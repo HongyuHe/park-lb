@@ -25,6 +25,11 @@ def _parse_wandb_tags(text: str | None) -> list[str]:
     return [x.strip() for x in str(text).split(",") if x.strip()]
 
 
+def _write_json(path: str, payload: dict) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+
+
 def _mean(values: list[float]) -> float:
     if len(values) == 0:
         return float("nan")
@@ -213,6 +218,7 @@ def main() -> None:
     p.add_argument("--size-max", type=float, default=5000.0)
     p.add_argument("--first-job-size", type=int, default=100)
     p.add_argument("--oracle-window", type=int, default=5)
+    p.add_argument("--disable-last-gap-feature", action="store_true")
 
     p.add_argument("--total-timesteps", type=int, default=300000)
     p.add_argument("--n-steps", type=int, default=20480)
@@ -241,6 +247,7 @@ def main() -> None:
             "model_kind": "park_lb_online_attacker",
             "service_rates_parsed": service_rates,
             "tensorboard_available": bool(tensorboard_available),
+            "include_last_gap": bool(not args.disable_last_gap_feature),
         },
     )
 
@@ -256,6 +263,7 @@ def main() -> None:
         size_max=float(args.size_max),
         first_job_size=int(args.first_job_size),
         oracle_window_len=int(args.oracle_window),
+        include_last_gap=bool(not args.disable_last_gap_feature),
         seed=int(args.seed),
     )
     eval_env = OnlineTraceAttackerEnv(
@@ -270,6 +278,7 @@ def main() -> None:
         size_max=float(args.size_max),
         first_job_size=int(args.first_job_size),
         oracle_window_len=int(args.oracle_window),
+        include_last_gap=bool(not args.disable_last_gap_feature),
         seed=int(args.seed) + 100000,
     )
     os.makedirs(args.out_dir, exist_ok=True)
@@ -293,11 +302,17 @@ def main() -> None:
     model_path = os.path.join(args.out_dir, f"adv_ppo_lb_{stamp}.zip")
     best_model_path = os.path.join(args.out_dir, "best_model.zip")
     cfg_path = os.path.join(args.out_dir, f"adv_ppo_lb_{stamp}.config.json")
+    best_cfg_path = os.path.join(args.out_dir, "best_model.config.json")
     if os.path.exists(best_model_path):
         os.remove(best_model_path)
     if wandb_run is not None:
         wandb_run.config.update(
-            {"model_path": str(model_path), "best_model_path": str(best_model_path), "config_path": str(cfg_path)},
+            {
+                "model_path": str(model_path),
+                "best_model_path": str(best_model_path),
+                "config_path": str(cfg_path),
+                "best_config_path": str(best_cfg_path),
+            },
             allow_val_change=True,
         )
 
@@ -337,6 +352,7 @@ def main() -> None:
         "size_max": float(args.size_max),
         "first_job_size": int(args.first_job_size),
         "oracle_window": int(args.oracle_window),
+        "include_last_gap": bool(not args.disable_last_gap_feature),
         "total_timesteps": int(args.total_timesteps),
         "n_steps": int(args.n_steps),
         "batch_size": int(args.batch_size),
@@ -352,13 +368,14 @@ def main() -> None:
         "wandb_project": str(args.wandb_project),
         "wandb_name": args.wandb_name,
     }
-    with open(cfg_path, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2)
+    _write_json(cfg_path, payload)
+    _write_json(best_cfg_path, payload)
 
     if wandb_run is not None:
         wandb_run.summary["checkpoint/model_path"] = str(model_path)
         wandb_run.summary["checkpoint/best_model_path"] = str(best_model_path)
         wandb_run.summary["checkpoint/config_path"] = str(cfg_path)
+        wandb_run.summary["checkpoint/best_config_path"] = str(best_cfg_path)
         if bool(tensorboard_available):
             wandb_run.summary["checkpoint/tensorboard_dir"] = str(tb_log_dir)
         wandb_run.summary["train/total_timesteps"] = int(args.total_timesteps)
@@ -367,6 +384,7 @@ def main() -> None:
     print(f"saved attacker model: {model_path}")
     print(f"saved best attacker model: {best_model_path}")
     print(f"saved config: {cfg_path}")
+    print(f"saved best config: {best_cfg_path}")
 
 
 if __name__ == "__main__":

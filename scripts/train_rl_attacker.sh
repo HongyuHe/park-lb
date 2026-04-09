@@ -26,9 +26,10 @@ SIZE_MIN="${SIZE_MIN:-10.0}"
 SIZE_MAX="${SIZE_MAX:-5000.0}"
 FIRST_JOB_SIZE="${FIRST_JOB_SIZE:-100}"
 ORACLE_WINDOW="${ORACLE_WINDOW:-2}"
+DISABLE_LAST_GAP_FEATURE="${DISABLE_LAST_GAP_FEATURE:-0}"
 
 TOTAL_TIMESTEPS="${TOTAL_TIMESTEPS:-300000}"
-N_STEPS="${N_STEPS:-512}"
+N_STEPS="${N_STEPS:-20480}"
 BATCH_SIZE="${BATCH_SIZE:-256}"
 EVAL_FREQ="${EVAL_FREQ:-$N_STEPS}"
 EVAL_EPISODES="${EVAL_EPISODES:-10}"
@@ -37,7 +38,7 @@ SEED="${SEED:-42}"
 WANDB_MODE="${WANDB_MODE:-online}"
 WANDB_PROJECT="${WANDB_PROJECT:-park-lb-train-attacker}"
 WANDB_ENTITY="${WANDB_ENTITY:-}"
-WANDB_NAME="${WANDB_NAME:-v1-oracle2}"
+WANDB_NAME="${WANDB_NAME:-v1-oracle2-nolastgap}"
 WANDB_TAGS="${WANDB_TAGS:-v1}"
 WANDB_GROUP="${WANDB_GROUP:-}"
 WANDB_DIR="${WANDB_DIR:-}"
@@ -69,7 +70,7 @@ fi
 mkdir -p "$MODEL_DIR"
 
 CMD=(
-  "$PYTHON_BIN" -m online.train_adv
+  time "$PYTHON_BIN" -m online.train_adv
   --victim-checkpoint "$VICTIM_CKPT"
   --num-servers "$NUM_SERVERS"
   --episode-jobs "$EPISODE_JOBS"
@@ -93,6 +94,9 @@ CMD=(
 
 if [[ -n "$SERVICE_RATES" ]]; then
   CMD+=(--service-rates "$SERVICE_RATES")
+fi
+if [[ "$DISABLE_LAST_GAP_FEATURE" == "1" ]]; then
+  CMD+=(--disable-last-gap-feature)
 fi
 
 "${CMD[@]}"

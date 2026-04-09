@@ -9,8 +9,8 @@ Example RL1 traces from the repo root:
 
 Example all named workload families in one directory:
 .venv/bin/python scripts/generate_job_traces.py \
-  --out-dir traces/train \
-  --num-traces 100 \
+  --out-dir traces/clean \
+  --num-traces 20 \
   --workload-family all \
   --seed 42
 
