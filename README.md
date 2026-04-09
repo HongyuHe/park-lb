@@ -11,7 +11,12 @@ This directory is a PyTorch rewrite of Park's `load_balance` task:
 ```bash
 cd /nfs/park-load-balance-torch
 python -m venv .venv
+# Linux/ macOS
 source .venv/bin/activate
+# Windows Powershell
+.venv\Scripts\Activate.ps1
+# Windows Command Prompt
+.venv\Scripts\activate
 pip install -U pip
 pip install -r requirements.txt
 ```
