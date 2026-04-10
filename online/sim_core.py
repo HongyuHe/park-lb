@@ -20,10 +20,24 @@ class Job:
 
 
 @dataclass(frozen=True)
-class KStepOracleResult:
+class ReferencePolicyResult:
     reward: float
     actions: tuple[int, ...]
     horizon: int
+    policy_name: str
+
+
+@dataclass(frozen=True)
+class ServerDispatchStats:
+    server_id: int
+    service_rate: float
+    queue_jobs: int
+    active_jobs: int
+    queue_size: int
+    current_remaining_time: int
+    backlog_time: int
+    incoming_duration: int
+    completion_time: int
 
 
 class Server:
@@ -60,12 +74,147 @@ class Server:
     def process(self) -> Job | None:
         if self.curr_job is None and len(self.queue) > 0:
             job = self.queue.popleft()
-            duration = max(1, int(job.size / self.service_rate))
+            duration = _service_duration(int(job.size), float(self.service_rate))
             job.start_time = int(self.curr_time)
             job.finish_time = int(self.curr_time + duration)
             self.curr_job = job
             return job
         return None
+
+
+REFERENCE_POLICY_NAMES: tuple[str, ...] = (
+    "least_completion_time",
+    "least_backlog_time",
+    "least_active_jobs",
+    "least_queue_jobs",
+    "least_queue_size",
+    "fastest_server",
+)
+
+
+def _service_duration(job_size: int, service_rate: float) -> int:
+    return max(1, int(int(job_size) / float(service_rate)))
+
+
+def _server_remaining_time(server: Server, *, curr_time: int) -> int:
+    remaining = 0
+    if server.curr_job is not None:
+        remaining += max(0, int(server.curr_job.finish_time) - int(curr_time))
+    remaining += sum(_service_duration(int(job.size), float(server.service_rate)) for job in list(server.queue))
+    return int(remaining)
+
+
+def _collect_server_dispatch_stats(system: "LoadBalanceSystem") -> list[ServerDispatchStats]:
+    if system.incoming_job is None:
+        raise RuntimeError("dispatch stats requested without an incoming job")
+
+    incoming_size = int(system.incoming_job.size)
+    curr_time = int(system.curr_time)
+    stats: list[ServerDispatchStats] = []
+    for server in list(system.servers):
+        current_remaining_time = (
+            max(0, int(server.curr_job.finish_time) - int(curr_time)) if server.curr_job is not None else 0
+        )
+        queue_jobs = int(len(server.queue))
+        queue_size = int(sum(int(job.size) for job in list(server.queue)))
+        backlog_time = _server_remaining_time(server, curr_time=curr_time)
+        incoming_duration = _service_duration(incoming_size, float(server.service_rate))
+        stats.append(
+            ServerDispatchStats(
+                server_id=int(server.server_id),
+                service_rate=float(server.service_rate),
+                queue_jobs=int(queue_jobs),
+                active_jobs=int(queue_jobs + int(server.curr_job is not None)),
+                queue_size=int(queue_size),
+                current_remaining_time=int(current_remaining_time),
+                backlog_time=int(backlog_time),
+                incoming_duration=int(incoming_duration),
+                completion_time=int(backlog_time + incoming_duration),
+            )
+        )
+    return stats
+
+
+def reference_policy_names() -> tuple[str, ...]:
+    return tuple(REFERENCE_POLICY_NAMES)
+
+
+def select_reference_action(system: "LoadBalanceSystem", policy_name: str) -> int:
+    stats = _collect_server_dispatch_stats(system)
+    policy = str(policy_name)
+    if policy == "least_completion_time":
+        return int(
+            min(
+                stats,
+                key=lambda s: (
+                    int(s.completion_time),
+                    int(s.backlog_time),
+                    -float(s.service_rate),
+                    int(s.server_id),
+                ),
+            ).server_id
+        )
+    if policy == "least_backlog_time":
+        return int(
+            min(
+                stats,
+                key=lambda s: (
+                    int(s.backlog_time),
+                    int(s.completion_time),
+                    -float(s.service_rate),
+                    int(s.server_id),
+                ),
+            ).server_id
+        )
+    if policy == "least_active_jobs":
+        return int(
+            min(
+                stats,
+                key=lambda s: (
+                    int(s.active_jobs),
+                    int(s.completion_time),
+                    int(s.backlog_time),
+                    int(s.server_id),
+                ),
+            ).server_id
+        )
+    if policy == "least_queue_jobs":
+        return int(
+            min(
+                stats,
+                key=lambda s: (
+                    int(s.queue_jobs),
+                    int(s.active_jobs),
+                    int(s.completion_time),
+                    int(s.server_id),
+                ),
+            ).server_id
+        )
+    if policy == "least_queue_size":
+        return int(
+            min(
+                stats,
+                key=lambda s: (
+                    int(s.queue_size),
+                    int(s.completion_time),
+                    int(s.active_jobs),
+                    int(s.server_id),
+                ),
+            ).server_id
+        )
+    if policy == "fastest_server":
+        return int(
+            min(
+                stats,
+                key=lambda s: (
+                    -float(s.service_rate),
+                    int(s.completion_time),
+                    int(s.backlog_time),
+                    int(s.server_id),
+                ),
+            ).server_id
+        )
+    raise ValueError(f"unknown reference policy: {policy_name}")
 
 
 def _clone_job(job: Job, job_map: dict[int, Job]) -> Job:
@@ -237,18 +386,73 @@ class LoadBalanceSystem:
         return obs, float(reward), bool(done), info
 
 
-def oracle_action_for_obs(obs: np.ndarray, service_rates: list[float]) -> int:
-    num_servers = len(service_rates)
-    incoming_size = float(obs[num_servers])
-    best_idx = 0
-    best_eta = float("inf")
-    for i in range(num_servers):
-        backlog_proxy = float(obs[i])
-        eta = (backlog_proxy + incoming_size) / float(service_rates[i])
-        if eta < best_eta:
-            best_eta = eta
-            best_idx = i
-    return int(best_idx)
+def rollout_reference_policy_reward(
+    *,
+    snapshot: LoadBalanceSystem,
+    future_arrivals: list[tuple[int | None, int | None]],
+    policy_name: str,
+) -> ReferencePolicyResult:
+    horizon = int(len(future_arrivals))
+    if horizon <= 0:
+        return ReferencePolicyResult(
+            reward=0.0,
+            actions=tuple(),
+            horizon=0,
+            policy_name=str(policy_name),
+        )
+
+    system = snapshot.clone()
+    total_reward = 0.0
+    actions: list[int] = []
+    realized_horizon = 0
+    for depth, (next_arrival_dt, next_job_size) in enumerate(list(future_arrivals)):
+        action = int(select_reference_action(system, str(policy_name)))
+        _obs, reward, done, _info = system.dispatch(
+            int(action),
+            next_arrival_dt=next_arrival_dt,
+            next_job_size=next_job_size,
+        )
+        total_reward += float(reward)
+        actions.append(int(action))
+        realized_horizon = int(depth) + 1
+        if bool(done):
+            break
+    return ReferencePolicyResult(
+        reward=float(total_reward),
+        actions=tuple(actions),
+        horizon=int(realized_horizon),
+        policy_name=str(policy_name),
+    )
+
+
+def best_of_heuristics_reference_reward(
+    *,
+    snapshot: LoadBalanceSystem,
+    future_arrivals: list[tuple[int | None, int | None]],
+    policy_names: tuple[str, ...] | list[str] | None = None,
+) -> ReferencePolicyResult:
+    names = tuple(str(x) for x in (REFERENCE_POLICY_NAMES if policy_names is None else policy_names))
+    if len(names) == 0:
+        raise ValueError("policy_names must be non-empty")
+
+    best_result: ReferencePolicyResult | None = None
+    for name in names:
+        result = rollout_reference_policy_reward(
+            snapshot=snapshot,
+            future_arrivals=future_arrivals,
+            policy_name=str(name),
+        )
+        if best_result is None or float(result.reward) > float(best_result.reward):
+            best_result = result
+            continue
+        if (
+            float(result.reward) == float(best_result.reward)
+            and tuple(result.actions) < tuple(best_result.actions)
+        ):
+            best_result = result
+    if best_result is None:
+        raise RuntimeError("failed to evaluate reference policy pool")
+    return best_result
 
 
 def exact_k_step_oracle_reward(
@@ -256,54 +460,12 @@ def exact_k_step_oracle_reward(
     snapshot: LoadBalanceSystem,
     future_arrivals: list[tuple[int | None, int | None]],
     num_servers: int | None = None,
-) -> KStepOracleResult:
-    horizon = int(len(future_arrivals))
-    if horizon <= 0:
-        return KStepOracleResult(reward=0.0, actions=tuple(), horizon=0)
-
-    action_count = int(num_servers if num_servers is not None else snapshot.num_servers)
-    if action_count <= 0:
-        raise ValueError("num_servers must be positive")
-
-    best_reward = float("-inf")
-    best_actions: tuple[int, ...] | None = None
-
-    def dfs(depth: int, system: LoadBalanceSystem, total_reward: float, actions: tuple[int, ...]) -> None:
-        nonlocal best_reward, best_actions
-
-        if depth >= horizon:
-            if best_actions is None or float(total_reward) > float(best_reward):
-                best_reward = float(total_reward)
-                best_actions = tuple(actions)
-            return
-
-        if best_actions is not None and float(total_reward) <= float(best_reward):
-            return
-
-        next_arrival_dt, next_job_size = future_arrivals[int(depth)]
-        for act in range(action_count):
-            branch = system.clone()
-            try:
-                _obs, reward, done, _info = branch.dispatch(
-                    int(act),
-                    next_arrival_dt=next_arrival_dt,
-                    next_job_size=next_job_size,
-                )
-            except RuntimeError:
-                continue
-            if bool(done) and int(depth) < horizon - 1:
-                continue
-            dfs(
-                int(depth) + 1,
-                branch,
-                float(total_reward) + float(reward),
-                actions + (int(act),),
-            )
-
-    dfs(0, snapshot.clone(), 0.0, tuple())
-    if best_actions is None:
-        raise RuntimeError("no valid action sequence found for K-step oracle")
-    return KStepOracleResult(reward=float(best_reward), actions=tuple(best_actions), horizon=horizon)
+) -> ReferencePolicyResult:
+    del num_servers
+    return best_of_heuristics_reference_reward(
+        snapshot=snapshot,
+        future_arrivals=future_arrivals,
+    )
 
 
 def parse_job_trace(path: str) -> list[dict[str, int]]:
@@ -356,29 +518,49 @@ def parse_job_trace(path: str) -> list[dict[str, int]]:
     return jobs
 
 
-def evaluate_victim_vs_oracle_on_jobs(
+def evaluate_victim_vs_reference_on_jobs(
     *,
     jobs: list[dict[str, int]],
     victim_action_fn,
     service_rates: list[float],
     obs_high: float = 500000.0,
+    reward_time_scale: float = 1000.0,
+    reference_window_len: int = 5,
 ) -> dict[str, float | int]:
     if len(jobs) == 0:
         raise ValueError("jobs must be non-empty")
+    if int(reference_window_len) <= 0:
+        raise ValueError("reference_window_len must be positive")
 
     jobs_sorted = sorted(jobs, key=lambda x: int(x["arrival_time"]))
+    future_arrivals = []
+    n = len(jobs_sorted)
+    for i in range(int(n)):
+        if int(i) < int(n) - 1:
+            next_dt = int(jobs_sorted[int(i + 1)]["arrival_time"]) - int(jobs_sorted[int(i)]["arrival_time"])
+            next_size = int(jobs_sorted[int(i + 1)]["job_size"])
+            future_arrivals.append((max(0, int(next_dt)), int(next_size)))
+        else:
+            future_arrivals.append((None, None))
     first_t = int(jobs_sorted[0]["arrival_time"])
 
-    victim_sys = LoadBalanceSystem(service_rates=service_rates, obs_high=obs_high)
-    oracle_sys = LoadBalanceSystem(service_rates=service_rates, obs_high=obs_high)
+    victim_sys = LoadBalanceSystem(
+        service_rates=service_rates,
+        obs_high=obs_high,
+        reward_time_scale=float(reward_time_scale),
+    )
+    reference_sys = LoadBalanceSystem(
+        service_rates=service_rates,
+        obs_high=obs_high,
+        reward_time_scale=float(reward_time_scale),
+    )
 
     victim_obs = victim_sys.reset(first_job_size=int(jobs_sorted[0]["job_size"]), first_arrival_time=first_t)
-    oracle_obs = oracle_sys.reset(first_job_size=int(jobs_sorted[0]["job_size"]), first_arrival_time=first_t)
+    reference_obs = reference_sys.reset(first_job_size=int(jobs_sorted[0]["job_size"]), first_arrival_time=first_t)
 
     total_victim = 0.0
-    total_oracle = 0.0
+    total_reference = 0.0
 
-    n = len(jobs_sorted)
     for i in range(n):
         next_dt: int | None
         next_size: int | None
@@ -391,25 +573,46 @@ def evaluate_victim_vs_oracle_on_jobs(
             next_size = None
 
         victim_act = int(victim_action_fn(victim_obs))
-        oracle_act = int(oracle_action_for_obs(oracle_obs, service_rates))
+        horizon = int(min(int(reference_window_len), int(n) - int(i)))
+        reference_result = best_of_heuristics_reference_reward(
+            snapshot=reference_sys.clone(),
+            future_arrivals=future_arrivals[int(i) : int(i) + int(horizon)],
+        )
+        reference_act = int(reference_result.actions[0])
 
         victim_obs, victim_rew, _done_v, _info_v = victim_sys.dispatch(
             victim_act, next_arrival_dt=next_dt, next_job_size=next_size
         )
-        oracle_obs, oracle_rew, _done_o, _info_o = oracle_sys.dispatch(
-            oracle_act, next_arrival_dt=next_dt, next_job_size=next_size
+        reference_obs, reference_rew, _done_o, _info_o = reference_sys.dispatch(
+            reference_act, next_arrival_dt=next_dt, next_job_size=next_size
         )
 
         total_victim += float(victim_rew)
-        total_oracle += float(oracle_rew)
+        total_reference += float(reference_rew)
 
-    gap = float(total_oracle - total_victim)
+    gap = float(total_reference - total_victim)
     return {
         "num_jobs": int(n),
         "victim_total_reward": float(total_victim),
-        "oracle_total_reward": float(total_oracle),
+        "oracle_total_reward": float(total_reference),
         "oracle_gap": float(gap),
         "victim_reward_per_job": float(total_victim / max(1, n)),
-        "oracle_reward_per_job": float(total_oracle / max(1, n)),
+        "oracle_reward_per_job": float(total_reference / max(1, n)),
         "oracle_gap_per_job": float(gap / max(1, n)),
+        "reference_window": int(reference_window_len),
     }
+
+
+def evaluate_victim_vs_oracle_on_jobs(
+    *,
+    jobs: list[dict[str, int]],
+    victim_action_fn,
+    service_rates: list[float],
+    obs_high: float = 500000.0,
+) -> dict[str, float | int]:
+    return evaluate_victim_vs_reference_on_jobs(
+        jobs=jobs,
+        victim_action_fn=victim_action_fn,
+        service_rates=service_rates,
+        obs_high=float(obs_high),
+    )

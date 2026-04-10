@@ -30,10 +30,22 @@ def _write_json(path: str, payload: dict) -> None:
         json.dump(payload, f, indent=2)
 
 
-def _mean(values: list[float]) -> float:
+def _series_payload(name: str, values: list[float], *, include_sum: bool = False) -> dict[str, float]:
     if len(values) == 0:
-        return float("nan")
-    return float(np.mean(values))
+        return {}
+    arr = np.asarray(values, dtype=np.float64)
+    payload: dict[str, float] = {
+        f"{name}_mean": float(np.mean(arr)),
+        f"{name}_std": float(np.std(arr)),
+        f"{name}_p50": float(np.percentile(arr, 50.0)),
+        f"{name}_p95": float(np.percentile(arr, 95.0)),
+        f"{name}_min": float(np.min(arr)),
+        f"{name}_max": float(np.max(arr)),
+        f"{name}_last": float(arr[-1]),
+    }
+    if include_sum:
+        payload[f"{name}_sum"] = float(np.sum(arr))
+    return payload
 
 
 def _has_tensorboard() -> bool:
@@ -68,9 +80,11 @@ def _init_wandb(args: argparse.Namespace, config: dict):
     wandb.define_metric("eval/*", step_metric="train/timesteps")
     wandb.define_metric("time/*", step_metric="train/timesteps")
     wandb.define_metric("rollout/*", step_metric="train/timesteps")
+    wandb.define_metric("attacker/*", step_metric="train/timesteps")
     wandb.define_metric("oracle/*", step_metric="train/timesteps")
     wandb.define_metric("protocol/*", step_metric="train/timesteps")
     wandb.define_metric("trace/*", step_metric="train/timesteps")
+    wandb.define_metric("sim/*", step_metric="train/timesteps")
     wandb.define_metric("checkpoint/*", step_metric="train/timesteps")
     return run
 
@@ -85,7 +99,12 @@ def _make_wandb_callback(base_callback_cls, wandb_run, log_freq: int):
             self.rewards: list[float] = []
             self.episode_rewards: list[float] = []
             self.episode_lengths: list[float] = []
+            self.running_episode_rewards: list[float] = []
+            self.running_episode_lengths: list[int] = []
+            self.policy_counts: dict[str, int] = {}
             self.values: dict[str, list[float]] = {
+                "attacker/action_dt01": [],
+                "attacker/action_size01": [],
                 "oracle/r_opt": [],
                 "oracle/r_protocol": [],
                 "oracle/gap": [],
@@ -97,6 +116,11 @@ def _make_wandb_callback(base_callback_cls, wandb_run, log_freq: int):
                 "trace/next_dt": [],
                 "trace/next_size": [],
                 "trace/num_jobs": [],
+                "sim/backlog_proxy_total": [],
+                "sim/queue_jobs_total": [],
+                "sim/running_jobs_total": [],
+                "sim/active_jobs_total": [],
+                "sim/queue_size_bytes_total": [],
                 "sim/victim_time": [],
             }
 
@@ -157,38 +181,61 @@ def _make_wandb_callback(base_callback_cls, wandb_run, log_freq: int):
             for info in infos:
                 if not isinstance(info, dict):
                     continue
+                policy_name = info.get("oracle/policy_name")
+                if policy_name is not None:
+                    policy_name_text = str(policy_name).strip()
+                    if policy_name_text != "":
+                        self.policy_counts[policy_name_text] = int(self.policy_counts.get(policy_name_text, 0)) + 1
                 for key, buf in self.values.items():
                     val = info.get(key)
                     if val is not None:
                         buf.append(float(val))
-                episode = info.get("episode")
-                if isinstance(episode, dict) and episode.get("r") is not None:
-                    self.episode_rewards.append(float(episode["r"]))
-                    if episode.get("l") is not None:
-                        self.episode_lengths.append(float(episode["l"]))
+            dones = self.locals.get("dones", [])
+            reward_arr = np.asarray(rewards if rewards is not None else [], dtype=np.float64).reshape(-1)
+            done_arr = np.asarray(dones if dones is not None else [], dtype=np.bool_).reshape(-1)
+            if reward_arr.size > 0:
+                if len(self.running_episode_rewards) != int(reward_arr.size):
+                    self.running_episode_rewards = [0.0] * int(reward_arr.size)
+                    self.running_episode_lengths = [0] * int(reward_arr.size)
+                for idx, reward in enumerate(reward_arr):
+                    self.running_episode_rewards[int(idx)] += float(reward)
+                    self.running_episode_lengths[int(idx)] += 1
+                    is_done = bool(done_arr[int(idx)]) if int(idx) < int(done_arr.size) else False
+                    if is_done:
+                        self.episode_rewards.append(float(self.running_episode_rewards[int(idx)]))
+                        self.episode_lengths.append(float(self.running_episode_lengths[int(idx)]))
+                        self.running_episode_rewards[int(idx)] = 0.0
+                        self.running_episode_lengths[int(idx)] = 0
 
             if int(self.num_timesteps) - int(self.last_log_step) >= int(self.log_freq):
                 payload = {
                     "train/timesteps": int(self.num_timesteps),
-                    "rollout/reward_mean": _mean(self.rewards),
-                    "rollout/reward_sum": float(np.sum(self.rewards)) if len(self.rewards) > 0 else float("nan"),
-                    "rollout/reward_std": float(np.std(self.rewards)) if len(self.rewards) > 0 else float("nan"),
                     "rollout/reward_count": int(len(self.rewards)),
-                    "rollout/episode_reward_mean": _mean(self.episode_rewards),
-                    "rollout/episode_reward_std": float(np.std(self.episode_rewards)) if len(self.episode_rewards) > 0 else float("nan"),
                     "rollout/episode_count": int(len(self.episode_rewards)),
-                    "rollout/episode_length_mean": _mean(self.episode_lengths),
                     "time/wall_clock_ms": float((time.perf_counter() - self.start_time) * 1000.0),
                 }
+                payload.update(_series_payload("rollout/reward", self.rewards, include_sum=True))
+                if len(self.episode_rewards) > 0:
+                    payload.update(_series_payload("rollout/episode_reward", self.episode_rewards))
+                    payload.update(_series_payload("rollout/episode_length", self.episode_lengths))
                 for key, buf in self.values.items():
-                    payload[f"{key}_mean"] = _mean(buf)
-                    payload[f"{key}_last"] = float(buf[-1]) if len(buf) > 0 else float("nan")
+                    payload.update(_series_payload(key, buf))
+                if len(self.values["oracle/gap"]) > 0:
+                    gap_arr = np.asarray(self.values["oracle/gap"], dtype=np.float64)
+                    payload["oracle/gap_positive_rate"] = float(np.mean(gap_arr > 0.0))
+                    payload["oracle/gap_negative_rate"] = float(np.mean(gap_arr < 0.0))
+                policy_total = int(sum(self.policy_counts.values()))
+                if int(policy_total) > 0:
+                    payload["oracle/policy_count"] = int(policy_total)
+                    for name, count in sorted(self.policy_counts.items()):
+                        payload[f"oracle/policy_rate/{name}"] = float(float(count) / float(policy_total))
                 self._log_sb3_metrics(payload)
                 wandb_run.log(payload, step=int(self.num_timesteps))
                 self.last_log_step = int(self.num_timesteps)
                 self.rewards.clear()
                 self.episode_rewards.clear()
                 self.episode_lengths.clear()
+                self.policy_counts.clear()
                 for buf in self.values.values():
                     buf.clear()
             return True
@@ -217,7 +264,7 @@ def main() -> None:
     p.add_argument("--size-min", type=float, default=10.0)
     p.add_argument("--size-max", type=float, default=5000.0)
     p.add_argument("--first-job-size", type=int, default=100)
-    p.add_argument("--oracle-window", type=int, default=5)
+    p.add_argument("--reference-window", "--oracle-window", dest="reference_window", type=int, default=5)
     p.add_argument("--disable-last-gap-feature", action="store_true")
 
     p.add_argument("--total-timesteps", type=int, default=300000)
@@ -237,6 +284,8 @@ def main() -> None:
     p.add_argument("--wandb-dir", type=str, default=None)
     p.add_argument("--wandb-log-freq", type=int, default=1000)
     args = p.parse_args()
+    if int(args.reference_window) <= 0:
+        raise ValueError("--reference-window must be positive")
 
     service_rates = _parse_service_rates(args.service_rates, args.num_servers)
     tensorboard_available = _has_tensorboard()
@@ -248,6 +297,7 @@ def main() -> None:
             "service_rates_parsed": service_rates,
             "tensorboard_available": bool(tensorboard_available),
             "include_last_gap": bool(not args.disable_last_gap_feature),
+            "reference_window": int(args.reference_window),
         },
     )
 
@@ -262,7 +312,7 @@ def main() -> None:
         size_min=float(args.size_min),
         size_max=float(args.size_max),
         first_job_size=int(args.first_job_size),
-        oracle_window_len=int(args.oracle_window),
+        oracle_window_len=int(args.reference_window),
         include_last_gap=bool(not args.disable_last_gap_feature),
         seed=int(args.seed),
     )
@@ -277,7 +327,7 @@ def main() -> None:
         size_min=float(args.size_min),
         size_max=float(args.size_max),
         first_job_size=int(args.first_job_size),
-        oracle_window_len=int(args.oracle_window),
+        oracle_window_len=int(args.reference_window),
         include_last_gap=bool(not args.disable_last_gap_feature),
         seed=int(args.seed) + 100000,
     )
@@ -351,7 +401,8 @@ def main() -> None:
         "size_min": float(args.size_min),
         "size_max": float(args.size_max),
         "first_job_size": int(args.first_job_size),
-        "oracle_window": int(args.oracle_window),
+        "reference_window": int(args.reference_window),
+        "oracle_window": int(args.reference_window),
         "include_last_gap": bool(not args.disable_last_gap_feature),
         "total_timesteps": int(args.total_timesteps),
         "n_steps": int(args.n_steps),

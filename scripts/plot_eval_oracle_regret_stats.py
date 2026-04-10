@@ -4,8 +4,8 @@ from __future__ import annotations
 """
 Example from the repo root:
 python scripts/plot_eval_oracle_regret_stats.py \
-  --eval-root online/eval \
-  --out-dir online/eval/plots
+  --eval-root online/eval/v2 \
+  --out-dir online/eval/v2/plots
 """
 
 import argparse
@@ -363,6 +363,130 @@ def _plot_mean_ci_bars(
     plt.close(fig)
 
 
+def _plot_boxplot(
+    *,
+    sns,
+    plt,
+    np,
+    out_path: Path,
+    df,
+    value_col: str,
+    trace_types: list[str],
+    title: str,
+    x_label: str,
+    center_line: bool,
+    fontsize: int,
+    trace_type_labels: dict[str, str] | None = None,
+) -> None:
+    plot_df = df[["trace_type", str(value_col)]].copy()
+    plot_df = plot_df[np.isfinite(plot_df[str(value_col)].to_numpy(dtype=np.float64, copy=False))].copy()
+    if int(len(plot_df)) == 0:
+        _eprint(f"* Skipping empty plot: {out_path.name}")
+        return
+
+    plot_df["trace_type_display"] = (
+        plot_df["trace_type"].map(lambda x: str(trace_type_labels.get(str(x), str(x))))
+        if trace_type_labels is not None
+        else plot_df["trace_type"].astype(str)
+    )
+    display_order_base = (
+        [str(trace_type_labels.get(str(x), str(x))) for x in list(trace_types)]
+        if trace_type_labels is not None
+        else [str(x) for x in list(trace_types)]
+    )
+    display_rank = {str(label): int(idx) for idx, label in enumerate(list(display_order_base))}
+    display_medians = plot_df.groupby("trace_type_display", sort=False)[str(value_col)].median().to_dict()
+    display_order = sorted(
+        list(display_order_base),
+        key=lambda label: (
+            float(display_medians.get(str(label), np.inf)),
+            int(display_rank[str(label)]),
+        ),
+    )
+    display_palette = {
+        (
+            str(trace_type_labels.get(str(trace_type), str(trace_type)))
+            if trace_type_labels is not None
+            else str(trace_type)
+        ): _trace_type_color(str(trace_type))
+        for trace_type in list(trace_types)
+    }
+
+    fig_w = 9.5
+    fig_h = max(4.0, 1.2 + 1.0 * float(max(int(len(trace_types)), 1)))
+    fig, ax = plt.subplots(1, 1, figsize=(float(fig_w), float(fig_h)))
+
+    if sns is not None:
+        sns.boxplot(
+            data=plot_df,
+            x=str(value_col),
+            y="trace_type_display",
+            hue="trace_type_display",
+            order=list(display_order),
+            hue_order=list(display_order),
+            orient="h",
+            ax=ax,
+            palette=dict(display_palette),
+            linewidth=1.0,
+            fliersize=2.5,
+            dodge=False,
+            boxprops={"edgecolor": "black"},
+            whiskerprops={"color": "gray"},
+            capprops={"color": "black"},
+            medianprops={"color": "black"},
+            flierprops={"markeredgecolor": "gray"},
+        )
+        if ax.legend_ is not None:
+            ax.legend_.remove()
+    else:
+        series_list: list[Any] = []
+        positions: list[float] = []
+        for idx, label in enumerate(list(display_order)):
+            values = plot_df.loc[plot_df["trace_type_display"] == str(label), str(value_col)].to_numpy(dtype=np.float64)
+            values = values[np.isfinite(values)]
+            if int(values.size) == 0:
+                continue
+            series_list.append(values)
+            positions.append(float(len(display_order) - int(idx)))
+        if len(series_list) == 0:
+            _eprint(f"* Skipping empty plot: {out_path.name}")
+            plt.close(fig)
+            return
+        box = ax.boxplot(
+            list(series_list),
+            vert=False,
+            patch_artist=True,
+            positions=list(positions),
+            widths=0.6,
+            tick_labels=[str(label) for label in list(display_order)],
+            boxprops={"edgecolor": "black"},
+            whiskerprops={"color": "gray"},
+            capprops={"color": "black"},
+            medianprops={"color": "black"},
+            flierprops={"markeredgecolor": "gray", "markerfacecolor": "white", "markersize": 3.0},
+        )
+        for patch, label in zip(list(box["boxes"]), list(display_order)):
+            patch.set_facecolor(str(display_palette.get(str(label), ORIGINAL_TRACE_COLOR)))
+        ax.set_yticks(list(positions))
+        ax.set_yticklabels([str(label) for label in list(display_order)], fontsize=int(fontsize))
+
+    ax.tick_params(axis="x", labelsize=int(fontsize))
+    ax.tick_params(axis="y", labelsize=int(fontsize))
+    ax.set_xlabel(str(x_label), fontsize=int(fontsize) + 1)
+    ax.set_ylabel("")
+    ax.set_title(str(title), fontsize=int(fontsize) + 3)
+    ax.grid(True, axis="x", linestyle=":", alpha=0.6)
+    if bool(center_line):
+        ax.axvline(x=0.0, color="gray", linewidth=1, ls=':')
+    _style_axes(sns=sns, ax=ax)
+
+    fig.tight_layout()
+    _disable_plot_clipping(fig=fig)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(str(out_path), dpi=200)
+    plt.close(fig)
+
+
 def _relative_pct_abs_oracle(*, np, numer, denom, eps: float = 1e-12) -> Any:
     numer_arr = np.asarray(list(numer), dtype=np.float64)
     denom_arr = np.asarray(list(denom), dtype=np.float64)
@@ -539,6 +663,34 @@ def main() -> None:
         fontsize=int(args.fontsize),
         trace_type_labels=trace_type_labels,
     )
+    _plot_boxplot(
+        sns=sns,
+        plt=plt,
+        np=np,
+        out_path=_figure_path(out_dir, "episode_gap_total_box", str(args.output_format)),
+        df=df_ep,
+        value_col="oracle_gap_total",
+        trace_types=list(trace_types),
+        title="Episode-Level Total Performance Gap Distribution",
+        x_label="Oracle gap total (reference - victim, per episode)",
+        center_line=True,
+        fontsize=int(args.fontsize),
+        trace_type_labels=trace_type_labels,
+    )
+    _plot_boxplot(
+        sns=sns,
+        plt=plt,
+        np=np,
+        out_path=_figure_path(out_dir, "episode_gap_pct_box", str(args.output_format)),
+        df=df_ep,
+        value_col="oracle_gap_pct",
+        trace_types=list(trace_types),
+        title="Episode-Level Performance Gap Distribution",
+        x_label="100 * (oracle gap total / |oracle total reward|)",
+        center_line=True,
+        fontsize=int(args.fontsize),
+        trace_type_labels=trace_type_labels,
+    )
     _plot_mean_ci_bars(
         sns=sns,
         plt=plt,
@@ -552,11 +704,43 @@ def main() -> None:
         trace_type_labels=trace_type_labels,
         xlim_override=_zero_based_xlim_from_ci(np=np, data_df=step_gap_ci),
     )
+    _plot_boxplot(
+        sns=sns,
+        plt=plt,
+        np=np,
+        out_path=_figure_path(out_dir, "step_regret_box", str(args.output_format)),
+        df=df_st,
+        value_col="regret",
+        trace_types=list(trace_types),
+        title="Per-Step Regret Distribution",
+        x_label="Regret (reference rollout - victim rollout, per step)",
+        center_line=True,
+        fontsize=int(args.fontsize),
+        trace_type_labels=trace_type_labels,
+    )
+    _plot_boxplot(
+        sns=sns,
+        plt=plt,
+        np=np,
+        out_path=_figure_path(out_dir, "step_regret_pct_box", str(args.output_format)),
+        df=df_st,
+        value_col="regret_pct",
+        trace_types=list(trace_types),
+        title="Per-Step Regret Percentage Distribution",
+        x_label="100 * (regret / |reference rollout reward|)",
+        center_line=True,
+        fontsize=int(args.fontsize),
+        trace_type_labels=trace_type_labels,
+    )
 
     print(f"wrote: {summary_path}")
     print(f"wrote: {_figure_path(out_dir, 'decision_time_rel_bar_ci95', str(args.output_format))}")
     print(f"wrote: {_figure_path(out_dir, 'episode_gap_pct_bar_ci95', str(args.output_format))}")
+    print(f"wrote: {_figure_path(out_dir, 'episode_gap_total_box', str(args.output_format))}")
+    print(f"wrote: {_figure_path(out_dir, 'episode_gap_pct_box', str(args.output_format))}")
     print(f"wrote: {_figure_path(out_dir, 'step_regret_pct_bar_ci95', str(args.output_format))}")
+    print(f"wrote: {_figure_path(out_dir, 'step_regret_box', str(args.output_format))}")
+    print(f"wrote: {_figure_path(out_dir, 'step_regret_pct_box', str(args.output_format))}")
 
 
 if __name__ == "__main__":

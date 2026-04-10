@@ -3,7 +3,7 @@
 This directory mirrors the `sdr_new/sdr/online` workflow:
 
 1. Train an RL attacker that generates challenging workload traces.
-2. Generate adversarial traces (and random baseline traces).
+2. Generate attacker rollout traces (and optional random baseline traces).
 3. Evaluate oracle gap for clean vs adversarial traces.
 
 ## What the attacker controls
@@ -17,13 +17,13 @@ Reward is **oracle gap** (step-level):
 
 - `reward_t = r_oracle_window_t - r_victim_window_t`
 
-where the oracle is an exact rolling K-step same-state oracle over the generated arrival window. The default is `K=5`.
+where the oracle is a rolling best-of-heuristics reference policy evaluated on the same generated arrival window. The default reference window is `5`.
 
 ## Files
 
 - `attacker_env.py`: RL attacker environment (`OnlineTraceAttackerEnv`)
 - `train_adv.py`: train attacker PPO (Stable-Baselines3)
-- `generate_adv_traces.py`: rollout trained attacker to save traces
+- `../scripts/generate_rl_attacker_traces.py`: rollout a trained attacker policy to save traces
 - `eval_oracle_gap.py`: compare oracle gap on clean vs adversarial traces
 - `sim_core.py`: shared simulator + oracle/victim evaluation utilities
 
@@ -55,7 +55,7 @@ python -m online.train_adv \
   --total-timesteps 300000 \
   --dt-min 1 --dt-max 500 \
   --size-min 10 --size-max 5000 \
-  --oracle-window 5 \
+  --reference-window 5 \
   --out-dir /nfs/park-load-balance-torch/online/models
 ```
 
@@ -64,28 +64,29 @@ Outputs:
 - `online/models/adv_ppo_lb_YYYYmmdd-HHMMSS.zip`
 - `online/models/adv_ppo_lb_YYYYmmdd-HHMMSS.config.json`
 
-## 2) Generate adversarial traces
+## 2) Generate attacker rollout traces
 
 ```bash
-python -m online.generate_adv_traces \
+python scripts/generate_rl_attacker_traces.py \
   --victim-checkpoint /nfs/park-load-balance-torch/runs/ppo_lb_torch_from_trace_stable/checkpoint_0200.pt \
-  --adv-model /nfs/park-load-balance-torch/online/models/adv_ppo_lb_YYYYmmdd-HHMMSS.zip \
+  --attacker-model /nfs/park-load-balance-torch/online/models/adv_ppo_lb_YYYYmmdd-HHMMSS.zip \
   --episodes 20 \
   --episode-jobs 1000 \
-  --oracle-window 5 \
-  --out-dir /nfs/park-load-balance-torch/online/adv-traces
+  --reference-window 5 \
+  --out-dir /nfs/park-load-balance-torch/online/adv-traces/RL-attacker
 ```
 
 Outputs:
 
-- `online/adv-traces/RL-attacker/episode_0000.csv|json` (attacker policy)
-- `online/adv-traces/random/episode_0000.csv|json` (random baseline)
+- `online/adv-traces/RL-attacker/episode_0000.csv|json` (attacker-policy rollout)
 
 Notes:
 
 - Add `--deterministic` for deterministic attacker rollout.
-- Add `--no-adv` to only generate random traces.
-- Use `--matched-mode attacker_bounds` (default) to force `random` to use exactly the same dt/size min-max bounds as the RL attacker.
+- This script only rolls out a saved attacker policy. It does not evaluate trace quality or search for the strongest trace after generation.
+- Generation disables oracle-gap computation for speed. If the attacker was trained with the `last_gap` feature enabled, that feature is present but fixed at `0.0` during generation.
+- `--reference-window` is retained for config compatibility, but it does not change the generated jobs while oracle-gap computation is disabled.
+- Use `scripts/generate_uniform_random_traces.py` separately if you want a random baseline trace set.
 
 ## 3) Evaluate oracle gap (clean vs adv)
 
@@ -123,10 +124,11 @@ It will:
 
 1. Ensure clean traces exist (generate if needed).
 2. Train attacker model.
-3. Generate RL-attacker + random traces.
-4. Evaluate clean vs RL-attacker.
-5. Evaluate clean vs random.
-6. Evaluate RL-attacker vs random (primary fairness check).
+3. Generate RL-attacker traces.
+4. Generate random baseline traces.
+5. Evaluate clean vs RL-attacker.
+6. Evaluate clean vs random.
+7. Evaluate RL-attacker vs random (primary fairness check).
 
 You can override defaults with environment variables, for example:
 
@@ -140,7 +142,7 @@ bash /nfs/park-load-balance-torch/online/run_online.sh
 `run_online.sh` now auto-infers attacker bounds from clean traces by default:
 - `AUTO_BOUNDS_FROM_CLEAN=1` (default): sets `DT_MAX` and `SIZE_MAX` from clean-trace q99 statistics (with headroom).
 - set `AUTO_BOUNDS_FROM_CLEAN=0` to use manual bounds directly.
-- `RANDOM_MATCHED_MODE=attacker_bounds` (default): random_matched uses the same bounds as attacker.
+- the wrapper generates random baseline traces separately with the same dt/size bounds passed to the attacker rollout script.
 
 Primary summary to inspect after running:
 
@@ -161,4 +163,4 @@ To override, pass comma-separated values to each script:
 ## Troubleshooting
 
 - If `stable_baselines3` is missing, install it in the active environment.
-- Run scripts with `python -m online.<script>` from repo root so imports resolve correctly.
+- Run `online/` modules with `python -m online.<script>` and `scripts/` entrypoints with `python scripts/<name>.py` from repo root so imports resolve correctly.

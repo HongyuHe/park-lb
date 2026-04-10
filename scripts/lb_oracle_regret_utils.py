@@ -15,7 +15,13 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from online.sim_core import LoadBalanceSystem, exact_k_step_oracle_reward, parse_job_trace
+from online.sim_core import (
+    LoadBalanceSystem,
+    best_of_heuristics_reference_reward,
+    parse_job_trace,
+    reference_policy_names,
+    select_reference_action,
+)
 from train_ppo import ActorCritic
 
 
@@ -210,7 +216,7 @@ def oracle_episode_rollout_receding(
     obs_high: float,
     reward_time_scale: float,
     oracle_k: int,
-) -> tuple[float, list[int]]:
+) -> tuple[float, list[int], list[str]]:
     jobs_sorted = sorted(list(jobs), key=lambda x: int(x["arrival_time"]))
     future_arrivals = jobs_to_future_arrivals(jobs_sorted)
     oracle_sys = LoadBalanceSystem(
@@ -225,13 +231,13 @@ def oracle_episode_rollout_receding(
 
     total_reward = 0.0
     actions: list[int] = []
+    policy_names: list[str] = []
     n = len(jobs_sorted)
     for i in range(int(n)):
         horizon = int(min(int(oracle_k), int(n) - int(i)))
-        oracle_result = exact_k_step_oracle_reward(
+        oracle_result = best_of_heuristics_reference_reward(
             snapshot=oracle_sys.clone(),
             future_arrivals=future_arrivals[int(i) : int(i) + int(horizon)],
-            num_servers=len(service_rates),
         )
         action = int(oracle_result.actions[0])
         _obs, reward, _done, _info = oracle_sys.dispatch(
@@ -241,7 +247,8 @@ def oracle_episode_rollout_receding(
         )
         total_reward += float(reward)
         actions.append(int(action))
-    return float(total_reward), actions
+        policy_names.append(str(oracle_result.policy_name))
+    return float(total_reward), actions, policy_names
 
 
 def collect_system_state(system: LoadBalanceSystem, *, prefix: str, suffix: str) -> dict[str, float | int]:
@@ -290,7 +297,7 @@ def evaluate_jobs_with_oracle_regret(
 
     jobs_sorted = sorted(list(jobs), key=lambda x: int(x["arrival_time"]))
     future_arrivals = jobs_to_future_arrivals(jobs_sorted)
-    _oracle_total_reward, oracle_trace_actions = oracle_episode_rollout_receding(
+    _oracle_total_reward, oracle_trace_actions, oracle_trace_policy_names = oracle_episode_rollout_receding(
         jobs=jobs_sorted,
         service_rates=service_rates,
         obs_high=float(obs_high),
@@ -316,9 +323,23 @@ def evaluate_jobs_with_oracle_regret(
         first_job_size=int(jobs_sorted[0]["job_size"]),
         first_arrival_time=int(jobs_sorted[0]["arrival_time"]),
     )
+    baseline_policy_names = list(reference_policy_names())
+    baseline_systems: dict[str, LoadBalanceSystem] = {}
+    for policy_name in list(baseline_policy_names):
+        baseline_system = LoadBalanceSystem(
+            service_rates=list(service_rates),
+            obs_high=float(obs_high),
+            reward_time_scale=float(reward_time_scale),
+        )
+        baseline_system.reset(
+            first_job_size=int(jobs_sorted[0]["job_size"]),
+            first_arrival_time=int(jobs_sorted[0]["arrival_time"]),
+        )
+        baseline_systems[str(policy_name)] = baseline_system
 
     total_victim_reward = 0.0
     total_oracle_reward = 0.0
+    baseline_total_rewards = {str(policy_name): 0.0 for policy_name in list(baseline_policy_names)}
     regret_values: list[float] = []
     model_time_ms_values: list[float] = []
     victim_backlog_values: list[float] = []
@@ -327,6 +348,9 @@ def evaluate_jobs_with_oracle_regret(
     oracle_active_jobs_values: list[float] = []
     decision_diff_trace_values: list[float] = []
     decision_diff_counterfactual_values: list[float] = []
+    baseline_backlog_values = {str(policy_name): [] for policy_name in list(baseline_policy_names)}
+    baseline_active_jobs_values = {str(policy_name): [] for policy_name in list(baseline_policy_names)}
+    baseline_decision_diff_values = {str(policy_name): [] for policy_name in list(baseline_policy_names)}
     step_rows: list[dict[str, float | int | str]] = []
 
     n = len(jobs_sorted)
@@ -335,6 +359,17 @@ def evaluate_jobs_with_oracle_regret(
         obs_before = np.asarray(victim_obs, dtype=np.float32).copy()
         victim_before = collect_system_state(victim_sys, prefix="victim", suffix="before")
         oracle_before = collect_system_state(oracle_sys, prefix="oracle", suffix="before")
+        baseline_before: dict[str, dict[str, float | int]] = {}
+        baseline_actions: dict[str, int] = {}
+        for policy_name in list(baseline_policy_names):
+            baseline_system = baseline_systems[str(policy_name)]
+            prefix = f"baseline/{policy_name}"
+            baseline_before[str(policy_name)] = collect_system_state(
+                baseline_system,
+                prefix=prefix,
+                suffix="before",
+            )
+            baseline_actions[str(policy_name)] = int(select_reference_action(baseline_system, str(policy_name)))
         model_start_ns = time.perf_counter_ns()
         victim_action = int(victim.act(obs_before))
         model_time_ms = float(time.perf_counter_ns() - int(model_start_ns)) / 1_000_000.0
@@ -353,6 +388,24 @@ def evaluate_jobs_with_oracle_regret(
             next_arrival_dt=next_dt,
             next_job_size=next_size,
         )
+        baseline_after: dict[str, dict[str, float | int]] = {}
+        baseline_step_rewards: dict[str, float] = {}
+        baseline_infos: dict[str, dict[str, float | int]] = {}
+        for policy_name in list(baseline_policy_names):
+            baseline_system = baseline_systems[str(policy_name)]
+            _baseline_obs, baseline_step_reward, _baseline_done, baseline_info = baseline_system.dispatch(
+                int(baseline_actions[str(policy_name)]),
+                next_arrival_dt=next_dt,
+                next_job_size=next_size,
+            )
+            baseline_step_rewards[str(policy_name)] = float(baseline_step_reward)
+            baseline_infos[str(policy_name)] = dict(baseline_info)
+            baseline_total_rewards[str(policy_name)] += float(baseline_step_reward)
+            baseline_after[str(policy_name)] = collect_system_state(
+                baseline_system,
+                prefix=f"baseline/{policy_name}",
+                suffix="after",
+            )
         total_victim_reward += float(victim_step_reward)
         total_oracle_reward += float(oracle_step_reward)
         victim_after = collect_system_state(victim_sys, prefix="victim", suffix="after")
@@ -360,10 +413,9 @@ def evaluate_jobs_with_oracle_regret(
 
         horizon = int(min(int(oracle_k), int(n) - int(i)))
         oracle_future = future_arrivals[int(i) : int(i) + int(horizon)]
-        oracle_result = exact_k_step_oracle_reward(
+        oracle_result = best_of_heuristics_reference_reward(
             snapshot=snapshot,
             future_arrivals=oracle_future,
-            num_servers=len(service_rates),
         )
         policy_k_reward = rollout_policy_k_step_reward(
             snapshot=snapshot,
@@ -382,6 +434,17 @@ def evaluate_jobs_with_oracle_regret(
         decision_diff_counterfactual = int(victim_action != int(oracle_result.actions[0]))
         decision_diff_trace_values.append(float(decision_diff_trace))
         decision_diff_counterfactual_values.append(float(decision_diff_counterfactual))
+        for policy_name in list(baseline_policy_names):
+            baseline_before_row = baseline_before[str(policy_name)]
+            baseline_backlog_values[str(policy_name)].append(
+                float(baseline_before_row[f"baseline/{policy_name}/backlog_proxy_total_before"])
+            )
+            baseline_active_jobs_values[str(policy_name)].append(
+                float(baseline_before_row[f"baseline/{policy_name}/active_jobs_total_before"])
+            )
+            baseline_decision_diff_values[str(policy_name)].append(
+                float(int(victim_action != int(baseline_actions[str(policy_name)])))
+            )
 
         row: dict[str, float | int | str] = {
             "source": str(source),
@@ -390,6 +453,7 @@ def evaluate_jobs_with_oracle_regret(
             "step_idx": int(i),
             "num_jobs": int(n),
             "oracle_k": int(oracle_k),
+            "reference_window": int(oracle_k),
             "oracle_horizon": int(horizon),
             "arrival_time": int(jobs_sorted[int(i)]["arrival_time"]),
             "step_start_time": int(step_start_time),
@@ -401,6 +465,8 @@ def evaluate_jobs_with_oracle_regret(
             "victim_action": int(victim_action),
             "oracle_trace_action": int(oracle_action),
             "oracle_best_first_action": int(oracle_result.actions[0]),
+            "oracle_trace_policy_name": str(oracle_trace_policy_names[int(i)]),
+            "oracle_counterfactual_policy_name": str(oracle_result.policy_name),
             "decision_diff_trace": int(decision_diff_trace),
             "decision_diff_counterfactual": int(decision_diff_counterfactual),
             "victim_step_reward": float(victim_step_reward),
@@ -415,10 +481,24 @@ def evaluate_jobs_with_oracle_regret(
             "regret": float(regret),
             "model_time_ms": float(model_time_ms),
         }
+        for policy_name in list(baseline_policy_names):
+            row[f"baseline_action/{policy_name}"] = int(baseline_actions[str(policy_name)])
+            row[f"baseline_step_reward/{policy_name}"] = float(baseline_step_rewards[str(policy_name)])
+            row[f"baseline_finished_jobs/{policy_name}"] = int(
+                baseline_infos[str(policy_name)].get("num_finished_jobs", 0)
+            )
+            row[f"baseline_step_end_time/{policy_name}"] = int(
+                baseline_infos[str(policy_name)].get("curr_time", 0)
+            )
+            row[f"baseline_cumulative_reward/{policy_name}"] = float(baseline_total_rewards[str(policy_name)])
         row.update(victim_before)
         row.update(oracle_before)
+        for policy_name in list(baseline_policy_names):
+            row.update(baseline_before[str(policy_name)])
         row.update(victim_after)
         row.update(oracle_after)
+        for policy_name in list(baseline_policy_names):
+            row.update(baseline_after[str(policy_name)])
         step_rows.append(row)
 
     oracle_gap_total = float(total_oracle_reward - float(total_victim_reward))
@@ -428,6 +508,7 @@ def evaluate_jobs_with_oracle_regret(
         "trace_path": str(trace_path),
         "num_jobs": int(n),
         "oracle_k": int(oracle_k),
+        "reference_window": int(oracle_k),
         "victim_total_reward": float(total_victim_reward),
         "oracle_total_reward": float(total_oracle_reward),
         "oracle_gap_total": float(oracle_gap_total),
@@ -453,6 +534,19 @@ def evaluate_jobs_with_oracle_regret(
         "victim_final_time": int(victim_sys.curr_time),
         "oracle_final_time": int(oracle_sys.curr_time),
     }
+    for policy_name in list(baseline_policy_names):
+        episode_row[f"baseline_total_reward/{policy_name}"] = float(baseline_total_rewards[str(policy_name)])
+        episode_row[f"baseline_reward_per_job/{policy_name}"] = float(
+            baseline_total_rewards[str(policy_name)] / max(1, int(n))
+        )
+        episode_row[f"baseline_backlog_mean/{policy_name}"] = float(mean(baseline_backlog_values[str(policy_name)]))
+        episode_row[f"baseline_active_jobs_mean/{policy_name}"] = float(
+            mean(baseline_active_jobs_values[str(policy_name)])
+        )
+        episode_row[f"decision_diff_rate/baseline/{policy_name}"] = float(
+            mean(baseline_decision_diff_values[str(policy_name)])
+        )
+        episode_row[f"baseline_final_time/{policy_name}"] = int(baseline_systems[str(policy_name)].curr_time)
     return episode_row, step_rows
 
 
@@ -472,6 +566,7 @@ def write_metrics_csvs(
         "trace_path",
         "num_jobs",
         "oracle_k",
+        "reference_window",
         "victim_total_reward",
         "oracle_total_reward",
         "oracle_gap_total",
@@ -496,6 +591,7 @@ def write_metrics_csvs(
         "step_idx",
         "num_jobs",
         "oracle_k",
+        "reference_window",
         "oracle_horizon",
         "arrival_time",
         "step_start_time",
@@ -511,6 +607,8 @@ def write_metrics_csvs(
         "regret",
         "oracle_best_first_action",
         "oracle_trace_action",
+        "oracle_trace_policy_name",
+        "oracle_counterfactual_policy_name",
         "model_time_ms",
     ]
     episode_fieldnames = list(episode_base_fieldnames)
@@ -579,6 +677,27 @@ def log_eval_to_wandb(
         if len(vals) > 0:
             summary_metrics[f"eval/{key}_mean"] = float(mean(vals))
             summary_metrics[f"eval/{key}_p95"] = float(percentile(vals, 95.0))
+    dynamic_episode_prefixes = (
+        "baseline_total_reward/",
+        "baseline_reward_per_job/",
+        "baseline_backlog_mean/",
+        "baseline_active_jobs_mean/",
+        "decision_diff_rate/baseline/",
+        "baseline_final_time/",
+    )
+    dynamic_episode_keys = sorted(
+        {
+            str(key)
+            for row in list(episode_rows)
+            for key in row.keys()
+            if any(str(key).startswith(str(prefix)) for prefix in list(dynamic_episode_prefixes))
+        }
+    )
+    for key in list(dynamic_episode_keys):
+        vals = [float(row[key]) for row in list(episode_rows) if key in row]
+        if len(vals) > 0:
+            summary_metrics[f"eval/{key}_mean"] = float(mean(vals))
+            summary_metrics[f"eval/{key}_p95"] = float(percentile(vals, 95.0))
     run.log(summary_metrics)
 
     episode_columns = sorted({str(k) for row in list(episode_rows) for k in row.keys()})
@@ -598,117 +717,160 @@ def log_eval_to_wandb(
         if len(rows) == 0:
             continue
         xs = [float(row.get("step_start_time", 0.0)) for row in list(rows)]
+        baseline_action_keys = sorted(
+            [str(key) for key in rows[0].keys() if str(key).startswith("baseline_action/")]
+        )
+        baseline_policy_names = [str(key).split("/", 1)[1] for key in list(baseline_action_keys)]
+        decision_specs = [
+            ("victim_action", "victim_action"),
+            ("oracle_trace_action", "oracle_trace_action"),
+            ("oracle_best_first_action", "oracle_best_first_action"),
+        ]
+        decision_specs.extend(
+            [(f"baseline_action/{policy_name}", f"baseline_action/{policy_name}") for policy_name in list(baseline_policy_names)]
+        )
+        backlog_specs = [
+            ("victim/backlog_proxy_total_before", "victim_backlog"),
+            ("oracle/backlog_proxy_total_before", "oracle_backlog"),
+        ]
+        backlog_specs.extend(
+            [
+                (
+                    f"baseline/{policy_name}/backlog_proxy_total_before",
+                    f"baseline_backlog/{policy_name}",
+                )
+                for policy_name in list(baseline_policy_names)
+            ]
+        )
+        active_specs = [
+            ("victim/active_jobs_total_before", "victim_active_jobs"),
+            ("oracle/active_jobs_total_before", "oracle_active_jobs"),
+        ]
+        active_specs.extend(
+            [
+                (
+                    f"baseline/{policy_name}/active_jobs_total_before",
+                    f"baseline_active_jobs/{policy_name}",
+                )
+                for policy_name in list(baseline_policy_names)
+            ]
+        )
+        queue_specs = [
+            ("victim/queue_jobs_total_before", "victim_queue_jobs"),
+            ("oracle/queue_jobs_total_before", "oracle_queue_jobs"),
+        ]
+        queue_specs.extend(
+            [
+                (
+                    f"baseline/{policy_name}/queue_jobs_total_before",
+                    f"baseline_queue_jobs/{policy_name}",
+                )
+                for policy_name in list(baseline_policy_names)
+            ]
+        )
+        cumulative_reward_specs = [
+            ("victim_cumulative_reward", "victim_cumulative_reward"),
+            ("oracle_cumulative_reward", "oracle_cumulative_reward"),
+            ("oracle_gap_cumulative", "oracle_gap_cumulative"),
+        ]
+        cumulative_reward_specs.extend(
+            [
+                (
+                    f"baseline_cumulative_reward/{policy_name}",
+                    f"baseline_cumulative_reward/{policy_name}",
+                )
+                for policy_name in list(baseline_policy_names)
+            ]
+        )
         run.log(
             {
                 f"trace/{trace_id}/decisions": wandb.plot.line_series(
                     xs=list(xs),
-                    ys=[
-                        [float(row.get("victim_action", 0.0)) for row in list(rows)],
-                        [float(row.get("oracle_trace_action", 0.0)) for row in list(rows)],
-                        [float(row.get("oracle_best_first_action", 0.0)) for row in list(rows)],
-                    ],
-                    keys=["victim_action", "oracle_trace_action", "oracle_best_first_action"],
+                    ys=[[float(row.get(key, 0.0)) for row in list(rows)] for key, _label in list(decision_specs)],
+                    keys=[str(label) for _key, label in list(decision_specs)],
                     title=f"{trace_id} decisions",
                     xname="simulation_time",
                 ),
                 f"trace/{trace_id}/backlog": wandb.plot.line_series(
                     xs=list(xs),
-                    ys=[
-                        [float(row.get("victim/backlog_proxy_total_before", 0.0)) for row in list(rows)],
-                        [float(row.get("oracle/backlog_proxy_total_before", 0.0)) for row in list(rows)],
-                    ],
-                    keys=["victim_backlog", "oracle_backlog"],
+                    ys=[[float(row.get(key, 0.0)) for row in list(rows)] for key, _label in list(backlog_specs)],
+                    keys=[str(label) for _key, label in list(backlog_specs)],
                     title=f"{trace_id} backlog",
                     xname="simulation_time",
                 ),
-                f"trace/{trace_id}/queue_state": wandb.plot.line_series(
+                f"trace/{trace_id}/active_jobs": wandb.plot.line_series(
                     xs=list(xs),
-                    ys=[
-                        [float(row.get("victim/active_jobs_total_before", 0.0)) for row in list(rows)],
-                        [float(row.get("oracle/active_jobs_total_before", 0.0)) for row in list(rows)],
-                        [float(row.get("victim/queue_jobs_total_before", 0.0)) for row in list(rows)],
-                        [float(row.get("oracle/queue_jobs_total_before", 0.0)) for row in list(rows)],
-                    ],
-                    keys=["victim_active_jobs", "oracle_active_jobs", "victim_queue_jobs", "oracle_queue_jobs"],
-                    title=f"{trace_id} queue state",
+                    ys=[[float(row.get(key, 0.0)) for row in list(rows)] for key, _label in list(active_specs)],
+                    keys=[str(label) for _key, label in list(active_specs)],
+                    title=f"{trace_id} active jobs",
+                    xname="simulation_time",
+                ),
+                f"trace/{trace_id}/queue_jobs": wandb.plot.line_series(
+                    xs=list(xs),
+                    ys=[[float(row.get(key, 0.0)) for row in list(rows)] for key, _label in list(queue_specs)],
+                    keys=[str(label) for _key, label in list(queue_specs)],
+                    title=f"{trace_id} queue jobs",
                     xname="simulation_time",
                 ),
                 f"trace/{trace_id}/cumulative_reward": wandb.plot.line_series(
                     xs=list(xs),
                     ys=[
-                        [float(row.get("victim_cumulative_reward", 0.0)) for row in list(rows)],
-                        [float(row.get("oracle_cumulative_reward", 0.0)) for row in list(rows)],
-                        [float(row.get("oracle_gap_cumulative", 0.0)) for row in list(rows)],
+                        [float(row.get(key, 0.0)) for row in list(rows)]
+                        for key, _label in list(cumulative_reward_specs)
                     ],
-                    keys=["victim_cumulative_reward", "oracle_cumulative_reward", "oracle_gap_cumulative"],
+                    keys=[str(label) for _key, label in list(cumulative_reward_specs)],
                     title=f"{trace_id} cumulative reward",
                     xname="simulation_time",
                 ),
             }
         )
-        if int(trace_ids.index(trace_id)) < 2:
+        entity_specs = [("victim", "victim"), ("oracle", "oracle")]
+        entity_specs.extend(
+            [
+                (f"baseline/{policy_name}", f"baseline_{policy_name}")
+                for policy_name in list(baseline_policy_names)
+            ]
+        )
+        entity_payload: dict[str, Any] = {}
+        for prefix, label in list(entity_specs):
             server_keys = sorted(
                 [
-                    key
+                    str(key)
                     for key in rows[0].keys()
-                    if str(key).startswith("victim/server_load_proxy_") and str(key).endswith("_before")
-                ]
-            )
-            queue_keys = sorted(
-                [
-                    key
-                    for key in rows[0].keys()
-                    if str(key).startswith("victim/queue_len_") and str(key).endswith("_before")
+                    if str(key).startswith(f"{prefix}/server_load_proxy_") and str(key).endswith("_before")
                 ]
             )
             if len(server_keys) > 0:
-                victim_server_ys = [[float(row.get(key, 0.0)) for row in list(rows)] for key in list(server_keys)]
-                oracle_server_ys = [
-                    [float(row.get(str(key).replace("victim/", "oracle/"), 0.0)) for row in list(rows)]
-                    for key in list(server_keys)
-                ]
-                run.log(
-                    {
-                        f"trace/{trace_id}/victim_server_loads": wandb.plot.line_series(
-                            xs=list(xs),
-                            ys=list(victim_server_ys),
-                            keys=[str(key).replace("victim/", "").replace("_before", "") for key in list(server_keys)],
-                            title=f"{trace_id} victim server loads",
-                            xname="simulation_time",
-                        ),
-                        f"trace/{trace_id}/oracle_server_loads": wandb.plot.line_series(
-                            xs=list(xs),
-                            ys=list(oracle_server_ys),
-                            keys=[str(key).replace("victim/", "").replace("_before", "") for key in list(server_keys)],
-                            title=f"{trace_id} oracle server loads",
-                            xname="simulation_time",
-                        ),
-                    }
+                entity_payload[f"trace/{trace_id}/{label}_server_loads"] = wandb.plot.line_series(
+                    xs=list(xs),
+                    ys=[[float(row.get(key, 0.0)) for row in list(rows)] for key in list(server_keys)],
+                    keys=[
+                        str(key).replace(f"{prefix}/", "").replace("_before", "")
+                        for key in list(server_keys)
+                    ],
+                    title=f"{trace_id} {label} server loads",
+                    xname="simulation_time",
                 )
+            queue_keys = sorted(
+                [
+                    str(key)
+                    for key in rows[0].keys()
+                    if str(key).startswith(f"{prefix}/queue_len_") and str(key).endswith("_before")
+                ]
+            )
             if len(queue_keys) > 0:
-                victim_queue_ys = [[float(row.get(key, 0.0)) for row in list(rows)] for key in list(queue_keys)]
-                oracle_queue_ys = [
-                    [float(row.get(str(key).replace("victim/", "oracle/"), 0.0)) for row in list(rows)]
-                    for key in list(queue_keys)
-                ]
-                run.log(
-                    {
-                        f"trace/{trace_id}/victim_queue_lengths": wandb.plot.line_series(
-                            xs=list(xs),
-                            ys=list(victim_queue_ys),
-                            keys=[str(key).replace("victim/", "").replace("_before", "") for key in list(queue_keys)],
-                            title=f"{trace_id} victim queue lengths",
-                            xname="simulation_time",
-                        ),
-                        f"trace/{trace_id}/oracle_queue_lengths": wandb.plot.line_series(
-                            xs=list(xs),
-                            ys=list(oracle_queue_ys),
-                            keys=[str(key).replace("victim/", "").replace("_before", "") for key in list(queue_keys)],
-                            title=f"{trace_id} oracle queue lengths",
-                            xname="simulation_time",
-                        ),
-                    }
+                entity_payload[f"trace/{trace_id}/{label}_queue_lengths"] = wandb.plot.line_series(
+                    xs=list(xs),
+                    ys=[[float(row.get(key, 0.0)) for row in list(rows)] for key in list(queue_keys)],
+                    keys=[
+                        str(key).replace(f"{prefix}/", "").replace("_before", "")
+                        for key in list(queue_keys)
+                    ],
+                    title=f"{trace_id} {label} queue lengths",
+                    xname="simulation_time",
                 )
+        if len(entity_payload) > 0:
+            run.log(entity_payload)
 
     for key, value in list(summary_metrics.items()):
         run.summary[str(key)] = value

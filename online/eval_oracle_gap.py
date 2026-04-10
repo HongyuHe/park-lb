@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from online.sim_core import evaluate_victim_vs_oracle_on_jobs, parse_job_trace
+from online.sim_core import evaluate_victim_vs_reference_on_jobs, parse_job_trace
 from train_ppo import ActorCritic
 
 
@@ -53,6 +53,8 @@ def _evaluate_dir(
     victim: VictimActor,
     service_rates: list[float],
     obs_high: float,
+    reward_time_scale: float,
+    reference_window_len: int,
     out_csv_path: Path,
 ) -> dict[str, float | int]:
     rows = []
@@ -62,11 +64,13 @@ def _evaluate_dir(
 
     for p in files:
         jobs = parse_job_trace(str(p))
-        metrics = evaluate_victim_vs_oracle_on_jobs(
+        metrics = evaluate_victim_vs_reference_on_jobs(
             jobs=jobs,
             victim_action_fn=victim.act,
             service_rates=service_rates,
             obs_high=float(obs_high),
+            reward_time_scale=float(reward_time_scale),
+            reference_window_len=int(reference_window_len),
         )
         rows.append({
             "trace_file": p.name,
@@ -77,6 +81,7 @@ def _evaluate_dir(
             "victim_reward_per_job": float(metrics["victim_reward_per_job"]),
             "oracle_reward_per_job": float(metrics["oracle_reward_per_job"]),
             "oracle_gap_per_job": float(metrics["oracle_gap_per_job"]),
+            "reference_window": int(metrics.get("reference_window", reference_window_len)),
         })
 
     out_csv_path.parent.mkdir(parents=True, exist_ok=True)
@@ -92,6 +97,7 @@ def _evaluate_dir(
                 "victim_reward_per_job",
                 "oracle_reward_per_job",
                 "oracle_gap_per_job",
+                "reference_window",
             ],
         )
         writer.writeheader()
@@ -117,8 +123,12 @@ def main() -> None:
     p.add_argument("--num-servers", type=int, default=10)
     p.add_argument("--service-rates", type=str, default=None)
     p.add_argument("--obs-high", type=float, default=500000.0)
+    p.add_argument("--reward-time-scale", type=float, default=1000.0)
+    p.add_argument("--reference-window", type=int, default=5)
     p.add_argument("--out-dir", type=str, default="online/eval")
     args = p.parse_args()
+    if int(args.reference_window) <= 0:
+        raise ValueError("--reference-window must be positive")
 
     service_rates = _parse_service_rates(args.service_rates, args.num_servers)
     victim = VictimActor(checkpoint_path=str(args.victim_checkpoint), num_servers=int(args.num_servers))
@@ -131,6 +141,8 @@ def main() -> None:
         victim=victim,
         service_rates=service_rates,
         obs_high=float(args.obs_high),
+        reward_time_scale=float(args.reward_time_scale),
+        reference_window_len=int(args.reference_window),
         out_csv_path=out_dir / "oracle_gap_clean.csv",
     )
     adv_summary = _evaluate_dir(
@@ -138,6 +150,8 @@ def main() -> None:
         victim=victim,
         service_rates=service_rates,
         obs_high=float(args.obs_high),
+        reward_time_scale=float(args.reward_time_scale),
+        reference_window_len=int(args.reference_window),
         out_csv_path=out_dir / "oracle_gap_adv.csv",
     )
 
@@ -149,6 +163,7 @@ def main() -> None:
         "adv": adv_summary,
         "delta_oracle_gap_mean": float(delta),
         "delta_oracle_gap_per_job_mean": float(delta_per_job),
+        "reference_window": int(args.reference_window),
     }
     with (out_dir / "oracle_gap_summary.json").open("w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)

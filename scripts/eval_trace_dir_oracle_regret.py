@@ -2,26 +2,37 @@
 from __future__ import annotations
 
 """
-Example from the repo root:
+#* Example from the repo root:
+
+time python scripts/eval_trace_dir_oracle_regret.py \
+  --victim-checkpoint models/parklb_v1_350k.pt \
+  --trace-dir traces/maxgap \
+  --eval-count 100 \
+  --reference-window 5 \
+  --wandb \
+  --wandb-project park-lb-eval-v2 \
+  --wandb-name maxgap \
+  --out-dir online/eval/v2/maxgap
+
 time python scripts/eval_trace_dir_oracle_regret.py \
   --victim-checkpoint models/parklb_v1_350k.pt \
   --trace-dir traces/random \
   --eval-count 100 \
-  --oracle-k 2 \
+  --reference-window 5 \
   --wandb \
-  --wandb-project park-lb-eval \
+  --wandb-project park-lb-eval-v2 \
   --wandb-name random \
-  --out-dir online/eval/random
+  --out-dir online/eval/v2/random
   
 time python scripts/eval_trace_dir_oracle_regret.py \
   --victim-checkpoint models/parklb_v1_350k.pt \
   --trace-dir traces/clean \
   --eval-count 100 \
-  --oracle-k 2 \
+  --reference-window 5 \
   --wandb \
-  --wandb-project park-lb-eval \
+  --wandb-project park-lb-eval-v2 \
   --wandb-name clean \
-  --out-dir online/eval/clean
+  --out-dir online/eval/v2/clean
 
 """
 
@@ -45,7 +56,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description="Evaluate oracle regret for an existing directory of Park LB traces")
     p.add_argument("--victim-checkpoint", type=str, required=True)
     p.add_argument("--trace-dir", type=str, required=True)
-    p.add_argument("--oracle-k", type=int, default=5)
+    p.add_argument("--reference-window", "--oracle-k", dest="reference_window", type=int, default=5)
     p.add_argument("--num-servers", type=int, default=None)
     p.add_argument("--service-rates", type=str, default=None)
     p.add_argument("--obs-high", type=float, default=None)
@@ -64,6 +75,8 @@ def main() -> None:
     args = p.parse_args()
     if int(args.eval_count) < 0:
         raise ValueError("--eval-count must be >= 0")
+    if int(args.reference_window) <= 0:
+        raise ValueError("--reference-window must be positive")
 
     victim = VictimActor(checkpoint_path=str(resolve_path(str(args.victim_checkpoint))))
     cfg = dict(victim.config)
@@ -103,7 +116,8 @@ def main() -> None:
             "victim_checkpoint": str(resolve_path(str(args.victim_checkpoint))),
             "trace_dir": str(trace_dir),
             "trace_count": int(len(trace_files)),
-            "oracle_k": int(args.oracle_k),
+            "reference_window": int(args.reference_window),
+            "oracle_k": int(args.reference_window),
             "service_rates": list(service_rates),
             "obs_high": float(obs_high),
             "reward_time_scale": float(reward_time_scale),
@@ -119,7 +133,7 @@ def main() -> None:
             service_rates=list(service_rates),
             obs_high=float(obs_high),
             reward_time_scale=float(reward_time_scale),
-            oracle_k=int(args.oracle_k),
+            oracle_k=int(args.reference_window),
             trace_id=str(trace_path.name),
             trace_path=str(trace_path),
             source="trace_dir",

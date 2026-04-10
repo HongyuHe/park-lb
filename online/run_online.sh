@@ -17,14 +17,13 @@ NUM_SERVERS="${NUM_SERVERS:-10}"
 EPISODE_JOBS="${EPISODE_JOBS:-1000}"
 EPISODES="${EPISODES:-20}"
 SEED="${SEED:-42}"
-ORACLE_WINDOW="${ORACLE_WINDOW:-5}"
+REFERENCE_WINDOW="${REFERENCE_WINDOW:-${ORACLE_WINDOW:-5}}"
 
 DT_MIN="${DT_MIN:-1}"
 DT_MAX="${DT_MAX:-500}"
 SIZE_MIN="${SIZE_MIN:-10}"
 SIZE_MAX="${SIZE_MAX:-5000}"
 AUTO_BOUNDS_FROM_CLEAN="${AUTO_BOUNDS_FROM_CLEAN:-1}"
-RANDOM_MATCHED_MODE="${RANDOM_MATCHED_MODE:-attacker_bounds}"
 
 TOTAL_TIMESTEPS="${TOTAL_TIMESTEPS:-300000}"
 N_STEPS="${N_STEPS:-2048}"
@@ -56,7 +55,7 @@ if [[ -n "$SERVICE_RATES" ]]; then
   SR_ARGS+=(--service-rates "$SERVICE_RATES")
 fi
 
-echo "[1/5] Ensure clean traces exist"
+echo "[1/7] Ensure clean traces exist"
 if [[ ! -d "$CLEAN_DIR" ]] || [[ -z "$(find "$CLEAN_DIR" -maxdepth 1 -type f \( -name '*.csv' -o -name '*.json' \) | head -n 1)" ]]; then
   echo "[info] generating clean traces at: $CLEAN_DIR"
   "$PYTHON_BIN" "$ROOT_DIR/scripts/generate_job_traces.py" \
@@ -121,7 +120,7 @@ PY
   echo "[info] attacker bounds -> dt:[${DT_MIN}, ${DT_MAX}] size:[${SIZE_MIN}, ${SIZE_MAX}]"
 fi
 
-echo "[2/5] Train RL attacker"
+echo "[2/7] Train RL attacker"
 "$PYTHON_BIN" -m online.train_adv \
   --victim-checkpoint "$VICTIM_CKPT" \
   --num-servers "$NUM_SERVERS" \
@@ -130,7 +129,7 @@ echo "[2/5] Train RL attacker"
   --dt-max "$DT_MAX" \
   --size-min "$SIZE_MIN" \
   --size-max "$SIZE_MAX" \
-  --oracle-window "$ORACLE_WINDOW" \
+  --reference-window "$REFERENCE_WINDOW" \
   --total-timesteps "$TOTAL_TIMESTEPS" \
   --n-steps "$N_STEPS" \
   --batch-size "$BATCH_SIZE" \
@@ -145,10 +144,10 @@ if [[ -z "$ADV_MODEL" ]]; then
   exit 1
 fi
 
-echo "[3/5] Generate adversarial + random traces"
-"$PYTHON_BIN" -m online.generate_adv_traces \
+echo "[3/7] Generate RL-attacker traces"
+"$PYTHON_BIN" "$ROOT_DIR/scripts/generate_rl_attacker_traces.py" \
   --victim-checkpoint "$VICTIM_CKPT" \
-  --adv-model "$ADV_MODEL" \
+  --attacker-model "$ADV_MODEL" \
   --episodes "$EPISODES" \
   --num-servers "$NUM_SERVERS" \
   --episode-jobs "$EPISODE_JOBS" \
@@ -156,39 +155,50 @@ echo "[3/5] Generate adversarial + random traces"
   --dt-max "$DT_MAX" \
   --size-min "$SIZE_MIN" \
   --size-max "$SIZE_MAX" \
-  --oracle-window "$ORACLE_WINDOW" \
-  --matched-mode "$RANDOM_MATCHED_MODE" \
-  --benign-ref-dir "$CLEAN_DIR" \
-  --matched-q-low 0.01 \
-  --matched-q-high 0.99 \
+  --reference-window "$REFERENCE_WINDOW" \
   --seed "$SEED" \
-  --out-dir "$ADV_TRACE_DIR" \
+  --out-dir "$ADV_TRACE_DIR/RL-attacker" \
   "${SR_ARGS[@]}"
 
-echo "[4/6] Evaluate oracle gap: clean vs RL-attacker"
+echo "[4/7] Generate random baseline traces"
+"$PYTHON_BIN" "$ROOT_DIR/scripts/generate_uniform_random_traces.py" \
+  --out-dir "$ADV_TRACE_DIR/random" \
+  --num-traces "$EPISODES" \
+  --num-servers "$NUM_SERVERS" \
+  --num-jobs "$EPISODE_JOBS" \
+  --dt-min-ms "$DT_MIN" \
+  --dt-max-ms "$DT_MAX" \
+  --job-size-min-bytes "$SIZE_MIN" \
+  --job-size-max-bytes "$SIZE_MAX" \
+  --seed "$SEED"
+
+echo "[5/7] Evaluate oracle gap: clean vs RL-attacker"
 "$PYTHON_BIN" -m online.eval_oracle_gap \
   --victim-checkpoint "$VICTIM_CKPT" \
   --clean-dir "$CLEAN_DIR" \
   --adv-dir "$ADV_TRACE_DIR/RL-attacker" \
   --num-servers "$NUM_SERVERS" \
+  --reference-window "$REFERENCE_WINDOW" \
   --out-dir "$EVAL_DIR" \
   "${SR_ARGS[@]}"
 
-echo "[5/6] Evaluate oracle gap: clean vs random"
+echo "[6/7] Evaluate oracle gap: clean vs random"
 "$PYTHON_BIN" -m online.eval_oracle_gap \
   --victim-checkpoint "$VICTIM_CKPT" \
   --clean-dir "$CLEAN_DIR" \
   --adv-dir "$ADV_TRACE_DIR/random" \
   --num-servers "$NUM_SERVERS" \
+  --reference-window "$REFERENCE_WINDOW" \
   --out-dir "$EVAL_RANDOM_DIR" \
   "${SR_ARGS[@]}"
 
-echo "[6/6] Evaluate oracle gap: RL-attacker vs random (primary fairness check)"
+echo "[7/7] Evaluate oracle gap: RL-attacker vs random (primary fairness check)"
 "$PYTHON_BIN" -m online.eval_oracle_gap \
   --victim-checkpoint "$VICTIM_CKPT" \
   --clean-dir "$ADV_TRACE_DIR/random" \
   --adv-dir "$ADV_TRACE_DIR/RL-attacker" \
   --num-servers "$NUM_SERVERS" \
+  --reference-window "$REFERENCE_WINDOW" \
   --out-dir "$EVAL_ATTACKER_VS_RANDOM_DIR" \
   "${SR_ARGS[@]}"
 

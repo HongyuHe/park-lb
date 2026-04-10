@@ -12,7 +12,7 @@ time python scripts/eval_generated_attacker_oracle_regret.py \
   --wandb \
   --wandb-name maxgap \
   --wandb-project park-lb-eval \
-  --oracle-k 2 \
+  --reference-window 2 \
   --out-dir online/eval/maxgap \
   --trace-out-dir traces/maxgap
 """
@@ -50,7 +50,7 @@ def main() -> None:
     p.add_argument("--episodes", type=int, default=20)
     p.add_argument("--eval-count", type=int, default=0)
     p.add_argument("--episode-jobs", type=int, default=1000)
-    p.add_argument("--oracle-k", type=int, default=5)
+    p.add_argument("--reference-window", "--oracle-k", dest="reference_window", type=int, default=5)
     p.add_argument("--num-servers", type=int, default=None)
     p.add_argument("--service-rates", type=str, default=None)
     p.add_argument("--obs-high", type=float, default=None)
@@ -75,6 +75,8 @@ def main() -> None:
     args = p.parse_args()
     if int(args.eval_count) < 0:
         raise ValueError("--eval-count must be >= 0")
+    if int(args.reference_window) <= 0:
+        raise ValueError("--reference-window must be positive")
 
     eval_victim_path = str(args.eval_victim_checkpoint or args.victim_checkpoint)
     attacker_victim_path = str(args.attacker_victim_checkpoint or args.victim_checkpoint)
@@ -135,7 +137,8 @@ def main() -> None:
             "episodes": int(args.episodes),
             "eval_count": int(min(int(eval_count), int(args.episodes))),
             "episode_jobs": int(args.episode_jobs),
-            "oracle_k": int(args.oracle_k),
+            "reference_window": int(args.reference_window),
+            "oracle_k": int(args.reference_window),
             "deterministic": bool(args.deterministic),
             "trace_out_dir": str(trace_out_dir),
             "metrics_out_dir": str(out_dir),
@@ -167,7 +170,7 @@ def main() -> None:
                 service_rates=list(service_rates),
                 obs_high=float(obs_high),
                 reward_time_scale=float(reward_time_scale),
-                oracle_k=int(args.oracle_k),
+                oracle_k=int(args.reference_window),
                 trace_id=str(trace_id),
                 trace_path=str(trace_csv_path),
                 source="generated_attacker",
@@ -182,7 +185,8 @@ def main() -> None:
         "episodes_generated": int(args.episodes),
         "episodes_evaluated": int(min(int(eval_count), int(args.episodes))),
         "episode_jobs": int(args.episode_jobs),
-        "oracle_k": int(args.oracle_k),
+        "reference_window": int(args.reference_window),
+        "oracle_k": int(args.reference_window),
         "deterministic": bool(args.deterministic),
         "trace_out_dir": str(trace_out_dir),
         "metrics_out_dir": str(out_dir),

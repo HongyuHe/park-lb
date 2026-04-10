@@ -1,12 +1,14 @@
+#!/usr/bin/env python3
 """
-Example from the repo root with a trained attacker model:
-.venv/bin/python -m online.generate_adv_traces \
-  --victim-checkpoint runs/victim_clean_v1/best.pt \
-  --adv-model online/models/adv_ppo_lb_YYYYmmdd-HHMMSS.zip \
-  --episodes 20 \
+#* Example from the repo root with a trained attacker model:
+
+time python scripts/generate_rl_attacker_traces.py \
+  --victim-checkpoint models/parklb_v1_350k.pt \
+  --attacker-model online/models/v2/win5-12m-nolastgap/best_model.zip \
+  --episodes 100 \
   --episode-jobs 1000 \
-  --oracle-window 5 \
-  --out-dir online/adv-traces
+  --reference-window 5 \
+  --out-dir traces/maxgap
 """
 
 from __future__ import annotations
@@ -14,7 +16,12 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import sys
 from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
 from online.attacker_config import infer_include_last_gap
 
@@ -34,11 +41,13 @@ def _write_trace_csv(path: str, jobs: list[dict[str, int]]) -> None:
         writer = csv.DictWriter(f, fieldnames=["job_id", "arrival_time", "job_size"])
         writer.writeheader()
         for i, j in enumerate(jobs):
-            writer.writerow({
-                "job_id": int(i),
-                "arrival_time": int(j["arrival_time"]),
-                "job_size": int(j["job_size"]),
-            })
+            writer.writerow(
+                {
+                    "job_id": int(i),
+                    "arrival_time": int(j["arrival_time"]),
+                    "job_size": int(j["job_size"]),
+                }
+            )
 
 
 def _write_trace_json(path: str, jobs: list[dict[str, int]], kind: str) -> None:
@@ -60,9 +69,11 @@ def main() -> None:
 
     from online.attacker_env import OnlineTraceAttackerEnv
 
-    p = argparse.ArgumentParser(description="Generate adversarial workload traces with trained RL attacker")
+    p = argparse.ArgumentParser(
+        description="Roll out a trained RL attacker policy to generate workload traces."
+    )
     p.add_argument("--victim-checkpoint", type=str, required=True)
-    p.add_argument("--adv-model", type=str, default=None)
+    p.add_argument("--attacker-model", "--adv-model", dest="attacker_model", type=str, required=True)
     p.add_argument("--episodes", type=int, default=20)
     p.add_argument("--num-servers", type=int, default=10)
     p.add_argument("--service-rates", type=str, default=None)
@@ -73,16 +84,21 @@ def main() -> None:
     p.add_argument("--size-min", type=float, default=10.0)
     p.add_argument("--size-max", type=float, default=5000.0)
     p.add_argument("--first-job-size", type=int, default=100)
-    p.add_argument("--oracle-window", type=int, default=5)
+    p.add_argument("--reference-window", "--oracle-window", dest="reference_window", type=int, default=5)
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--out-dir", type=str, default="online/adv-traces")
+    p.add_argument("--out-dir", type=str, default="online/adv-traces/RL-attacker")
     p.add_argument("--deterministic", action="store_true")
     args = p.parse_args()
+    if int(args.reference_window) <= 0:
+        raise ValueError("--reference-window must be positive")
 
     service_rates = _parse_service_rates(args.service_rates, args.num_servers)
+    include_last_gap = bool(infer_include_last_gap(str(args.attacker_model), default=True))
 
-    include_last_gap = bool(infer_include_last_gap(str(args.adv_model), default=True)) if args.adv_model is not None else True
-
+    #* Caveat: this script only rolls out one saved attacker policy and writes the resulting traces.
+    #* Caveat: it does not score, rank, or search over generated traces after rollout.
+    #* Caveat: generation disables oracle-gap computation for speed, so any last-gap feature stays identically 0.0.
+    #* Caveat: reference_window is retained for config compatibility, but it does not affect jobs when gap computation is disabled.
     env = OnlineTraceAttackerEnv(
         victim_checkpoint=str(args.victim_checkpoint),
         num_servers=int(args.num_servers),
@@ -94,7 +110,7 @@ def main() -> None:
         size_min=float(args.size_min),
         size_max=float(args.size_max),
         first_job_size=int(args.first_job_size),
-        oracle_window_len=int(args.oracle_window),
+        oracle_window_len=int(args.reference_window),
         compute_oracle_gap=False,
         include_last_gap=bool(include_last_gap),
         seed=int(args.seed),
@@ -102,16 +118,13 @@ def main() -> None:
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    if args.adv_model is None:
-        raise RuntimeError("--adv-model is required")
-    adv_model = PPO.load(str(args.adv_model))
+    attacker_model = PPO.load(str(args.attacker_model))
 
     for ep in range(int(args.episodes)):
         obs, _ = env.reset(seed=int(args.seed + ep))
         done = False
         while not done:
-            action, _ = adv_model.predict(obs, deterministic=bool(args.deterministic))
+            action, _ = attacker_model.predict(obs, deterministic=bool(args.deterministic))
             obs, _r, done, _trunc, _info = env.step(action)
         jobs = env.get_trace_jobs()
         _write_trace_csv(str(out_dir / f"episode_{ep:04d}.csv"), jobs)
@@ -120,11 +133,13 @@ def main() -> None:
     meta = {
         "episodes": int(args.episodes),
         "victim_checkpoint": str(args.victim_checkpoint),
-        "adv_model": str(args.adv_model) if args.adv_model else None,
+        "attacker_model": str(args.attacker_model),
+        "adv_model": str(args.attacker_model),
         "include_last_gap": bool(include_last_gap),
         "seed": int(args.seed),
         "episode_jobs": int(args.episode_jobs),
-        "oracle_window": int(args.oracle_window),
+        "reference_window": int(args.reference_window),
+        "oracle_window": int(args.reference_window),
         "deterministic": bool(args.deterministic),
         "num_servers": int(args.num_servers),
         "service_rates": service_rates,
@@ -134,6 +149,12 @@ def main() -> None:
         "size_min": float(args.size_min),
         "size_max": float(args.size_max),
         "first_job_size": int(args.first_job_size),
+        "generation_mode": "pretrained_attacker_rollout",
+        "generation_caveats": [
+            "This script only rolls out a saved attacker policy and does not evaluate trace strength.",
+            "Gap computation is disabled during generation, so the optional last-gap feature remains zero.",
+            "reference_window is recorded for compatibility only and does not affect generated jobs in this mode.",
+        ],
     }
     with open(out_dir / "meta.json", "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2)
