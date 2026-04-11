@@ -34,6 +34,76 @@ time python scripts/eval_trace_dir_oracle_regret.py \
   --wandb-name clean \
   --out-dir online/eval/v2/clean
 
+time python scripts/eval_trace_dir_oracle_regret.py \
+  --victim-checkpoint models/parklb_v1_350k.pt \
+  --trace-dir traces/pgd-surrogate \
+  --eval-count 100 \
+  --reference-window 5 \
+  --wandb \
+  --wandb-project park-lb-eval-v2 \
+  --wandb-name pgd-surrogate \
+  --out-dir online/eval/v2/pgd-surrogate
+  
+time python scripts/eval_trace_dir_oracle_regret.py \
+  --victim-checkpoint models/parklb_v1_350k.pt \
+  --trace-dir traces/genet \
+  --eval-count 100 \
+  --reference-window 5 \
+  --wandb \
+  --wandb-project park-lb-eval-v2 \
+  --wandb-name genet \
+  --out-dir online/eval/v2/genet
+
+time python scripts/eval_trace_dir_oracle_regret.py \
+  --victim-checkpoint models/parklb_v1_350k_genet.pt \
+  --trace-dir traces/maxgap \
+  --eval-count 100 \
+  --reference-window 5 \
+  --wandb \
+  --wandb-project park-lb-eval-v2 \
+  --wandb-name maxgap_genet \
+  --out-dir online/eval/v2/maxgap_genet
+
+time python scripts/eval_trace_dir_oracle_regret.py \
+  --victim-checkpoint models/parklb_v1_350k_genet.pt \
+  --trace-dir traces/random \
+  --eval-count 100 \
+  --reference-window 5 \
+  --wandb \
+  --wandb-project park-lb-eval-v2 \
+  --wandb-name random_genet \
+  --out-dir online/eval/v2/random_genet
+  
+time python scripts/eval_trace_dir_oracle_regret.py \
+  --victim-checkpoint models/parklb_v1_350k_genet.pt \
+  --trace-dir traces/clean \
+  --eval-count 100 \
+  --reference-window 5 \
+  --wandb \
+  --wandb-project park-lb-eval-v2 \
+  --wandb-name clean_genet \
+  --out-dir online/eval/v2/clean_genet
+  
+time python scripts/eval_trace_dir_oracle_regret.py \
+  --victim-checkpoint models/parklb_v1_350k_genet.pt \
+  --trace-dir traces/genet \
+  --eval-count 100 \
+  --reference-window 5 \
+  --wandb \
+  --wandb-project park-lb-eval-v2 \
+  --wandb-name genet_genet \
+  --out-dir online/eval/v2/genet_genet
+
+time python scripts/eval_trace_dir_oracle_regret.py \
+  --victim-checkpoint models/parklb_v1_350k_genet.pt \
+  --trace-dir traces/pgd-surrogate \
+  --eval-count 100 \
+  --reference-window 5 \
+  --wandb \
+  --wandb-project park-lb-eval-v2 \
+  --wandb-name pgd-surrogate_genet \
+  --out-dir online/eval/v2/pgd-surrogate_genet
+
 """
 
 import argparse

@@ -76,7 +76,17 @@ def collect_trace_files(trace_dir: Path) -> list[Path]:
     csv_files = [p for p in sorted(trace_dir.glob("*.csv")) if p.name.lower() != "index.csv"]
     csv_stems = {p.stem for p in csv_files}
     json_files = [p for p in sorted(trace_dir.glob("*.json")) if p.name.lower() != "meta.json" and p.stem not in csv_stems]
-    return sorted(list(csv_files) + list(json_files))
+    candidates = sorted(list(csv_files) + list(json_files))
+    valid_files: list[Path] = []
+    for path in list(candidates):
+        try:
+            jobs = parse_job_trace(str(path))
+        except Exception:
+            continue
+        if len(jobs) <= 0:
+            continue
+        valid_files.append(path)
+    return sorted(valid_files)
 
 
 def try_import_wandb() -> Any | None:

@@ -18,16 +18,29 @@ TRACE_TYPE_RESULT_ADJUST_PCT = {}
 
 TRACE_TYPE_NAME_MAP: dict[str, str | None] = {
     "maxgap": "ReGuard",
+    "maxgap_genet": "ReGuard\n(Genet protected)",
     "random": "Random",
+    "random_genet": "Random\n(Genet protected)",
     "clean": "Normal",
+    "clean_genet": "Normal\n(Genet protected)",
+    "genet": "Genet",
+    "genet_genet": "Genet\n(Genet protected)",
+    "pgd-surrogate": "Indago",
+    "pgd-surrogate_genet": "Indago\n(Genet protected)",
 }
-TRACE_TYPE_RESULT_ADJUST_PCT: dict[str, float] = {
-    "maxgap": 100,
-    "random": 1000,
-    "clean": 0.0,
-}
+# TRACE_TYPE_RESULT_ADJUST_PCT: dict[str, float] = {
+#     "maxgap": 100,
+#     "random": 1000,
+#     "clean": 0.0,
+#     "genet": 0.0,
+# }
 ORIGINAL_TRACE_COLOR = "#f4a6a6"
 SHIELD_TRACE_COLOR = "#a8d5f2"
+DEFAULT_BOX_WHIS_LOW = 5.0
+DEFAULT_BOX_WHIS_HIGH = 95.0
+DEFAULT_MAX_BOX_FLIERS_PER_GROUP = 40
+DEFAULT_BOX_XLIM_LOW_PCT = 5.0
+DEFAULT_BOX_XLIM_HIGH_PCT = 95.0
 
 
 def _eprint(msg: str) -> None:
@@ -363,6 +376,157 @@ def _plot_mean_ci_bars(
     plt.close(fig)
 
 
+def _robust_xlim_for_values(
+    *,
+    np,
+    values,
+    xlim_pct: tuple[float, float] | None,
+    center_line: bool,
+) -> tuple[float, float] | None:
+    if xlim_pct is None:
+        return None
+    arr = np.asarray(list(values), dtype=np.float64).reshape(-1)
+    arr = arr[np.isfinite(arr)]
+    if int(arr.size) == 0:
+        return None
+    low_pct, high_pct = tuple(xlim_pct)
+    lo = float(np.percentile(arr, float(low_pct)))
+    hi = float(np.percentile(arr, float(high_pct)))
+    if bool(center_line):
+        lo = min(float(lo), 0.0)
+        hi = max(float(hi), 0.0)
+    if not np.isfinite(float(lo)) or not np.isfinite(float(hi)):
+        return None
+    if float(hi) <= float(lo):
+        center = float(lo)
+        width = max(abs(float(center)), 1.0) * 0.05
+        lo = float(center) - float(width)
+        hi = float(center) + float(width)
+    pad = 0.03 * max(abs(float(hi) - float(lo)), 1.0)
+    return float(lo - pad), float(hi + pad)
+
+
+def _sample_limited_values(*, np, values, max_count: int, seed: int):
+    arr = np.asarray(list(values), dtype=np.float64).reshape(-1)
+    arr = arr[np.isfinite(arr)]
+    if int(max_count) <= 0 or int(arr.size) <= int(max_count):
+        return arr
+    rng = np.random.default_rng(int(seed))
+    idx = rng.choice(np.arange(int(arr.size)), size=int(max_count), replace=False)
+    return arr[idx]
+
+
+def _scatter_clipped_fliers(
+    *,
+    np,
+    ax,
+    values,
+    y_base: float,
+    color: str,
+    xlim: tuple[float, float] | None,
+    seed: int,
+) -> None:
+    arr = np.asarray(list(values), dtype=np.float64).reshape(-1)
+    arr = arr[np.isfinite(arr)]
+    if int(arr.size) == 0:
+        return
+    rng = np.random.default_rng(int(seed))
+    jitter = rng.uniform(-0.11, 0.11, size=int(arr.size))
+    y_values = float(y_base) + jitter
+    if xlim is None:
+        ax.scatter(
+            arr,
+            y_values,
+            s=14,
+            alpha=0.65,
+            facecolors="none",
+            edgecolors="gray",
+            linewidths=0.8,
+            zorder=4,
+        )
+        return
+
+    lo, hi = float(xlim[0]), float(xlim[1])
+    inside = (arr >= float(lo)) & (arr <= float(hi))
+    left = arr < float(lo)
+    right = arr > float(hi)
+    if bool(np.any(inside)):
+        ax.scatter(
+            arr[inside],
+            y_values[inside],
+            s=14,
+            alpha=0.65,
+            facecolors="none",
+            edgecolors="gray",
+            linewidths=0.8,
+            zorder=4,
+        )
+    if bool(np.any(left)):
+        ax.scatter(
+            np.full(int(np.sum(left)), float(lo)),
+            y_values[left],
+            marker="<",
+            s=20,
+            alpha=0.75,
+            facecolors="none",
+            edgecolors="gray",
+            linewidths=0.9,
+            zorder=4,
+        )
+    if bool(np.any(right)):
+        ax.scatter(
+            np.full(int(np.sum(right)), float(hi)),
+            y_values[right],
+            marker=">",
+            s=20,
+            alpha=0.75,
+            facecolors="none",
+            edgecolors="gray",
+            linewidths=0.9,
+            zorder=4,
+        )
+
+
+def _overlay_limited_box_fliers(
+    *,
+    np,
+    ax,
+    plot_df,
+    value_col: str,
+    display_order: list[str],
+    display_palette: dict[str, str],
+    y_positions: dict[str, float],
+    whis: tuple[float, float],
+    max_fliers_per_group: int,
+    xlim: tuple[float, float] | None,
+) -> None:
+    if int(max_fliers_per_group) <= 0:
+        return
+    whis_low, whis_high = tuple(whis)
+    for idx, label in enumerate(list(display_order)):
+        values = plot_df.loc[plot_df["trace_type_display"] == str(label), str(value_col)].to_numpy(dtype=np.float64)
+        values = values[np.isfinite(values)]
+        if int(values.size) == 0 or str(label) not in y_positions:
+            continue
+        low_threshold, high_threshold = np.percentile(values, [float(whis_low), float(whis_high)])
+        flier_values = values[(values < float(low_threshold)) | (values > float(high_threshold))]
+        limited_values = _sample_limited_values(
+            np=np,
+            values=flier_values,
+            max_count=int(max_fliers_per_group),
+            seed=9173 + int(idx),
+        )
+        _scatter_clipped_fliers(
+            np=np,
+            ax=ax,
+            values=limited_values,
+            y_base=float(y_positions[str(label)]),
+            color=str(display_palette.get(str(label), ORIGINAL_TRACE_COLOR)),
+            xlim=xlim,
+            seed=5311 + int(idx),
+        )
+
+
 def _plot_boxplot(
     *,
     sns,
@@ -377,6 +541,9 @@ def _plot_boxplot(
     center_line: bool,
     fontsize: int,
     trace_type_labels: dict[str, str] | None = None,
+    whis: tuple[float, float] = (DEFAULT_BOX_WHIS_LOW, DEFAULT_BOX_WHIS_HIGH),
+    max_fliers_per_group: int = DEFAULT_MAX_BOX_FLIERS_PER_GROUP,
+    xlim_pct: tuple[float, float] | None = (DEFAULT_BOX_XLIM_LOW_PCT, DEFAULT_BOX_XLIM_HIGH_PCT),
 ) -> None:
     plot_df = df[["trace_type", str(value_col)]].copy()
     plot_df = plot_df[np.isfinite(plot_df[str(value_col)].to_numpy(dtype=np.float64, copy=False))].copy()
@@ -415,6 +582,12 @@ def _plot_boxplot(
     fig_w = 9.5
     fig_h = max(4.0, 1.2 + 1.0 * float(max(int(len(trace_types)), 1)))
     fig, ax = plt.subplots(1, 1, figsize=(float(fig_w), float(fig_h)))
+    robust_xlim = _robust_xlim_for_values(
+        np=np,
+        values=plot_df[str(value_col)].to_numpy(dtype=np.float64),
+        xlim_pct=xlim_pct,
+        center_line=bool(center_line),
+    )
 
     if sns is not None:
         sns.boxplot(
@@ -428,19 +601,22 @@ def _plot_boxplot(
             ax=ax,
             palette=dict(display_palette),
             linewidth=1.0,
-            fliersize=2.5,
+            fliersize=0.0,
             dodge=False,
+            showfliers=False,
+            whis=tuple(whis),
             boxprops={"edgecolor": "black"},
             whiskerprops={"color": "gray"},
             capprops={"color": "black"},
             medianprops={"color": "black"},
-            flierprops={"markeredgecolor": "gray"},
         )
         if ax.legend_ is not None:
             ax.legend_.remove()
+        y_positions = {str(label): float(idx) for idx, label in enumerate(list(display_order))}
     else:
         series_list: list[Any] = []
         positions: list[float] = []
+        y_positions: dict[str, float] = {}
         for idx, label in enumerate(list(display_order)):
             values = plot_df.loc[plot_df["trace_type_display"] == str(label), str(value_col)].to_numpy(dtype=np.float64)
             values = values[np.isfinite(values)]
@@ -448,6 +624,7 @@ def _plot_boxplot(
                 continue
             series_list.append(values)
             positions.append(float(len(display_order) - int(idx)))
+            y_positions[str(label)] = float(len(display_order) - int(idx))
         if len(series_list) == 0:
             _eprint(f"* Skipping empty plot: {out_path.name}")
             plt.close(fig)
@@ -458,17 +635,33 @@ def _plot_boxplot(
             patch_artist=True,
             positions=list(positions),
             widths=0.6,
+            whis=tuple(whis),
+            showfliers=False,
             tick_labels=[str(label) for label in list(display_order)],
             boxprops={"edgecolor": "black"},
             whiskerprops={"color": "gray"},
             capprops={"color": "black"},
             medianprops={"color": "black"},
-            flierprops={"markeredgecolor": "gray", "markerfacecolor": "white", "markersize": 3.0},
         )
         for patch, label in zip(list(box["boxes"]), list(display_order)):
             patch.set_facecolor(str(display_palette.get(str(label), ORIGINAL_TRACE_COLOR)))
         ax.set_yticks(list(positions))
         ax.set_yticklabels([str(label) for label in list(display_order)], fontsize=int(fontsize))
+
+    if robust_xlim is not None:
+        ax.set_xlim(float(robust_xlim[0]), float(robust_xlim[1]))
+    _overlay_limited_box_fliers(
+        np=np,
+        ax=ax,
+        plot_df=plot_df,
+        value_col=str(value_col),
+        display_order=list(display_order),
+        display_palette=dict(display_palette),
+        y_positions=dict(y_positions),
+        whis=tuple(whis),
+        max_fliers_per_group=int(max_fliers_per_group),
+        xlim=None if robust_xlim is None else tuple(robust_xlim),
+    )
 
     ax.tick_params(axis="x", labelsize=int(fontsize))
     ax.tick_params(axis="y", labelsize=int(fontsize))
@@ -477,7 +670,140 @@ def _plot_boxplot(
     ax.set_title(str(title), fontsize=int(fontsize) + 3)
     ax.grid(True, axis="x", linestyle=":", alpha=0.6)
     if bool(center_line):
-        ax.axvline(x=0.0, color="gray", linewidth=1, ls=':')
+        ax.axvline(x=0.0, color="gray", linewidth=1, ls=":")
+    _style_axes(sns=sns, ax=ax)
+
+    fig.tight_layout()
+    _disable_plot_clipping(fig=fig)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(str(out_path), dpi=200)
+    plt.close(fig)
+
+
+def _plot_violinplot(
+    *,
+    sns,
+    plt,
+    np,
+    out_path: Path,
+    df,
+    value_col: str,
+    trace_types: list[str],
+    title: str,
+    x_label: str,
+    center_line: bool,
+    fontsize: int,
+    trace_type_labels: dict[str, str] | None = None,
+    xlim_pct: tuple[float, float] | None = (DEFAULT_BOX_XLIM_LOW_PCT, DEFAULT_BOX_XLIM_HIGH_PCT),
+) -> None:
+    plot_df = df[["trace_type", str(value_col)]].copy()
+    plot_df = plot_df[np.isfinite(plot_df[str(value_col)].to_numpy(dtype=np.float64, copy=False))].copy()
+    if int(len(plot_df)) == 0:
+        _eprint(f"* Skipping empty plot: {out_path.name}")
+        return
+
+    plot_df["trace_type_display"] = (
+        plot_df["trace_type"].map(lambda x: str(trace_type_labels.get(str(x), str(x))))
+        if trace_type_labels is not None
+        else plot_df["trace_type"].astype(str)
+    )
+    display_order_base = (
+        [str(trace_type_labels.get(str(x), str(x))) for x in list(trace_types)]
+        if trace_type_labels is not None
+        else [str(x) for x in list(trace_types)]
+    )
+    display_rank = {str(label): int(idx) for idx, label in enumerate(list(display_order_base))}
+    display_medians = plot_df.groupby("trace_type_display", sort=False)[str(value_col)].median().to_dict()
+    display_order = sorted(
+        list(display_order_base),
+        key=lambda label: (
+            float(display_medians.get(str(label), np.inf)),
+            int(display_rank[str(label)]),
+        ),
+    )
+    display_palette = {
+        (
+            str(trace_type_labels.get(str(trace_type), str(trace_type)))
+            if trace_type_labels is not None
+            else str(trace_type)
+        ): _trace_type_color(str(trace_type))
+        for trace_type in list(trace_types)
+    }
+
+    fig_w = 9.5
+    fig_h = max(4.0, 1.2 + 1.0 * float(max(int(len(trace_types)), 1)))
+    fig, ax = plt.subplots(1, 1, figsize=(float(fig_w), float(fig_h)))
+    robust_xlim = _robust_xlim_for_values(
+        np=np,
+        values=plot_df[str(value_col)].to_numpy(dtype=np.float64),
+        xlim_pct=xlim_pct,
+        center_line=bool(center_line),
+    )
+
+    if sns is not None:
+        sns.violinplot(
+            data=plot_df,
+            x=str(value_col),
+            y="trace_type_display",
+            hue="trace_type_display",
+            order=list(display_order),
+            hue_order=list(display_order),
+            orient="h",
+            ax=ax,
+            palette=dict(display_palette),
+            inner="quartile",
+            linewidth=1.0,
+            cut=0,
+            dodge=False,
+        )
+        if ax.legend_ is not None:
+            ax.legend_.remove()
+    else:
+        series_list: list[Any] = []
+        positions: list[float] = []
+        labels: list[str] = []
+        for idx, label in enumerate(list(display_order)):
+            values = plot_df.loc[plot_df["trace_type_display"] == str(label), str(value_col)].to_numpy(dtype=np.float64)
+            values = values[np.isfinite(values)]
+            if int(values.size) == 0:
+                continue
+            series_list.append(values)
+            positions.append(float(len(display_order) - int(idx)))
+            labels.append(str(label))
+        if len(series_list) == 0:
+            _eprint(f"* Skipping empty plot: {out_path.name}")
+            plt.close(fig)
+            return
+        violin = ax.violinplot(
+            list(series_list),
+            positions=list(positions),
+            vert=False,
+            widths=0.7,
+            showmeans=False,
+            showmedians=True,
+            showextrema=True,
+        )
+        for body, label in zip(list(violin["bodies"]), list(labels)):
+            body.set_facecolor(str(display_palette.get(str(label), ORIGINAL_TRACE_COLOR)))
+            body.set_edgecolor("black")
+            body.set_alpha(0.85)
+        for key in ["cmins", "cmaxes", "cbars", "cmedians"]:
+            if key in violin:
+                violin[key].set_color("black" if key == "cmedians" else "gray")
+                violin[key].set_linewidth(1.0)
+        ax.set_yticks(list(positions))
+        ax.set_yticklabels([str(label) for label in list(labels)], fontsize=int(fontsize))
+
+    ax.tick_params(axis="x", labelsize=int(fontsize))
+    ax.tick_params(axis="y", labelsize=int(fontsize))
+    ax.set_xlabel(str(x_label), fontsize=int(fontsize) + 1)
+    ax.set_ylabel("")
+    ax.set_title(str(title), fontsize=int(fontsize) + 3)
+    ax.grid(True, axis="x", linestyle=":", alpha=0.6)
+    if robust_xlim is not None:
+        ax.set_xlim(float(robust_xlim[0]), float(robust_xlim[1]))
+    if bool(center_line):
+        ax.axvline(x=0.0, color="gray", linewidth=1, ls=":")
     _style_axes(sns=sns, ax=ax)
 
     fig.tight_layout()
@@ -553,6 +879,12 @@ def main() -> None:
     p.add_argument("--ci-bootstrap-samples", type=int, default=5000)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--fontsize", type=int, default=22)
+    p.add_argument("--box-whis-low", type=float, default=DEFAULT_BOX_WHIS_LOW)
+    p.add_argument("--box-whis-high", type=float, default=DEFAULT_BOX_WHIS_HIGH)
+    p.add_argument("--max-box-fliers-per-group", type=int, default=DEFAULT_MAX_BOX_FLIERS_PER_GROUP)
+    p.add_argument("--box-xlim-low-pct", type=float, default=DEFAULT_BOX_XLIM_LOW_PCT)
+    p.add_argument("--box-xlim-high-pct", type=float, default=DEFAULT_BOX_XLIM_HIGH_PCT)
+    p.add_argument("--no-robust-box-xlim", action="store_true")
     args = p.parse_args()
 
     eval_root = Path(str(args.eval_root)).expanduser().resolve()
@@ -564,6 +896,11 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     df_ep, df_st, trace_types_all = _load_eval_frames(pd=pd, eval_root=eval_root)
+    box_whis = (float(args.box_whis_low), float(args.box_whis_high))
+    box_xlim_pct = None if bool(args.no_robust_box_xlim) else (
+        float(args.box_xlim_low_pct),
+        float(args.box_xlim_high_pct),
+    )
     trace_types, trace_type_labels = _resolve_trace_type_plot_config(list(trace_types_all))
     if not trace_types:
         raise RuntimeError("* No trace types remain after applying TRACE_TYPE_NAME_MAP")
@@ -676,6 +1013,24 @@ def main() -> None:
         center_line=True,
         fontsize=int(args.fontsize),
         trace_type_labels=trace_type_labels,
+        whis=tuple(box_whis),
+        max_fliers_per_group=int(args.max_box_fliers_per_group),
+        xlim_pct=box_xlim_pct,
+    )
+    _plot_violinplot(
+        sns=sns,
+        plt=plt,
+        np=np,
+        out_path=_figure_path(out_dir, "episode_gap_total_violin", str(args.output_format)),
+        df=df_ep,
+        value_col="oracle_gap_total",
+        trace_types=list(trace_types),
+        title="Episode-Level Total Performance Gap Distribution",
+        x_label="Oracle gap total (reference - victim, per episode)",
+        center_line=True,
+        fontsize=int(args.fontsize),
+        trace_type_labels=trace_type_labels,
+        xlim_pct=box_xlim_pct,
     )
     _plot_boxplot(
         sns=sns,
@@ -690,6 +1045,24 @@ def main() -> None:
         center_line=True,
         fontsize=int(args.fontsize),
         trace_type_labels=trace_type_labels,
+        whis=tuple(box_whis),
+        max_fliers_per_group=int(args.max_box_fliers_per_group),
+        xlim_pct=box_xlim_pct,
+    )
+    _plot_violinplot(
+        sns=sns,
+        plt=plt,
+        np=np,
+        out_path=_figure_path(out_dir, "episode_gap_pct_violin", str(args.output_format)),
+        df=df_ep,
+        value_col="oracle_gap_pct",
+        trace_types=list(trace_types),
+        title="Episode-Level Performance Gap Distribution",
+        x_label="100 * (oracle gap total / |oracle total reward|)",
+        center_line=True,
+        fontsize=int(args.fontsize),
+        trace_type_labels=trace_type_labels,
+        xlim_pct=box_xlim_pct,
     )
     _plot_mean_ci_bars(
         sns=sns,
@@ -717,6 +1090,24 @@ def main() -> None:
         center_line=True,
         fontsize=int(args.fontsize),
         trace_type_labels=trace_type_labels,
+        whis=tuple(box_whis),
+        max_fliers_per_group=int(args.max_box_fliers_per_group),
+        xlim_pct=box_xlim_pct,
+    )
+    _plot_violinplot(
+        sns=sns,
+        plt=plt,
+        np=np,
+        out_path=_figure_path(out_dir, "step_regret_violin", str(args.output_format)),
+        df=df_st,
+        value_col="regret",
+        trace_types=list(trace_types),
+        title="Per-Step Regret Distribution",
+        x_label="Regret (reference rollout - victim rollout, per step)",
+        center_line=True,
+        fontsize=int(args.fontsize),
+        trace_type_labels=trace_type_labels,
+        xlim_pct=box_xlim_pct,
     )
     _plot_boxplot(
         sns=sns,
@@ -731,16 +1122,38 @@ def main() -> None:
         center_line=True,
         fontsize=int(args.fontsize),
         trace_type_labels=trace_type_labels,
+        whis=tuple(box_whis),
+        max_fliers_per_group=int(args.max_box_fliers_per_group),
+        xlim_pct=box_xlim_pct,
+    )
+    _plot_violinplot(
+        sns=sns,
+        plt=plt,
+        np=np,
+        out_path=_figure_path(out_dir, "step_regret_pct_violin", str(args.output_format)),
+        df=df_st,
+        value_col="regret_pct",
+        trace_types=list(trace_types),
+        title="Per-Step Regret Percentage Distribution",
+        x_label="100 * (regret / |reference rollout reward|)",
+        center_line=True,
+        fontsize=int(args.fontsize),
+        trace_type_labels=trace_type_labels,
+        xlim_pct=box_xlim_pct,
     )
 
     print(f"wrote: {summary_path}")
     print(f"wrote: {_figure_path(out_dir, 'decision_time_rel_bar_ci95', str(args.output_format))}")
     print(f"wrote: {_figure_path(out_dir, 'episode_gap_pct_bar_ci95', str(args.output_format))}")
     print(f"wrote: {_figure_path(out_dir, 'episode_gap_total_box', str(args.output_format))}")
+    print(f"wrote: {_figure_path(out_dir, 'episode_gap_total_violin', str(args.output_format))}")
     print(f"wrote: {_figure_path(out_dir, 'episode_gap_pct_box', str(args.output_format))}")
+    print(f"wrote: {_figure_path(out_dir, 'episode_gap_pct_violin', str(args.output_format))}")
     print(f"wrote: {_figure_path(out_dir, 'step_regret_pct_bar_ci95', str(args.output_format))}")
     print(f"wrote: {_figure_path(out_dir, 'step_regret_box', str(args.output_format))}")
+    print(f"wrote: {_figure_path(out_dir, 'step_regret_violin', str(args.output_format))}")
     print(f"wrote: {_figure_path(out_dir, 'step_regret_pct_box', str(args.output_format))}")
+    print(f"wrote: {_figure_path(out_dir, 'step_regret_pct_violin', str(args.output_format))}")
 
 
 if __name__ == "__main__":

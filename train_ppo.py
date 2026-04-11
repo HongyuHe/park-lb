@@ -84,7 +84,7 @@ def collect_rollout(env: LoadBalanceTorchEnv, model: ActorCritic, device: torch.
         if done:
             obs, _ = env.reset()
 
-    # bootstrap for GAE
+    #* Bootstrap the terminal value for GAE.
     with torch.no_grad():
         obs_t = torch.as_tensor(obs, dtype=torch.float32, device=device).unsqueeze(0)
         _logits, last_v = model(obs_t)
@@ -148,6 +148,63 @@ def _mean(values: list[float]) -> float:
     return float(np.mean(values))
 
 
+def _checkpoint_payload(
+    *,
+    args: argparse.Namespace,
+    model: ActorCritic,
+    opt: optim.Adam,
+    iter_idx: int,
+    best_score_per_job: float,
+    eval_mean_reward: float,
+    eval_mean_reward_per_job: float,
+) -> dict[str, Any]:
+    model_state = model.state_dict()
+    optimizer_state = opt.state_dict()
+    return {
+        "checkpoint_format_version": 2,
+        "model": model_state,
+        "model_state_dict": model_state,
+        "optimizer": optimizer_state,
+        "optimizer_state_dict": optimizer_state,
+        "entropy_weight": float(args.ent_coef),
+        "entropy_state": {
+            "type": "static_ent_coef",
+            "ent_coef": float(args.ent_coef),
+            "adaptive": False,
+        },
+        "config": vars(args),
+        "eval_mean_reward": float(eval_mean_reward),
+        "eval_mean_reward_per_job": float(eval_mean_reward_per_job),
+        "iter": int(iter_idx),
+        "training_state": {
+            "iter": int(iter_idx),
+            "best_score_per_job_before_update": float(best_score_per_job),
+            "lr": float(args.lr),
+            "gamma": float(args.gamma),
+            "gae_lambda": float(args.gae_lambda),
+            "clip": float(args.clip),
+            "vf_coef": float(args.vf_coef),
+            "ent_coef": float(args.ent_coef),
+            "entropy_weight": float(args.ent_coef),
+            "reward_time_scale": float(args.reward_time_scale),
+            "normalize_value_loss": int(args.normalize_value_loss),
+        },
+    }
+
+
+def _load_resume_checkpoint(path: str) -> dict[str, Any]:
+    return torch.load(str(path), map_location="cpu")
+
+
+def _optimizer_to_device(opt: optim.Adam, device: torch.device) -> None:
+    for state in opt.state.values():
+        if not isinstance(state, dict):
+            continue
+        for key, value in list(state.items()):
+            if isinstance(value, torch.Tensor):
+                state[key] = value.to(device=device)
+
+
 def _init_wandb(args: argparse.Namespace, config: dict[str, Any]):
     if str(args.wandb_mode) == "disabled":
         return None
@@ -202,6 +259,9 @@ def main() -> None:
     p.add_argument("--eval-every", type=int, default=10)
     p.add_argument("--eval-episodes", type=int, default=5)
     p.add_argument("--save-dir", type=str, default="runs/ppo_lb_torch")
+    p.add_argument("--resume-from", type=str, default=None)
+    p.add_argument("--resume-optimizer", type=int, default=1, choices=[0, 1])
+    p.add_argument("--resume-entropy-weight", type=int, default=1, choices=[0, 1])
     p.add_argument("--wandb-mode", type=str, default="disabled", choices=["disabled", "offline", "online"])
     p.add_argument("--wandb-project", type=str, default="park-load-balance-torch")
     p.add_argument("--wandb-entity", type=str, default=None)
@@ -235,6 +295,20 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = ActorCritic(obs_dim, act_dim, hidden=int(args.hidden)).to(device)
     opt = optim.Adam(model.parameters(), lr=float(args.lr))
+    if args.resume_from is not None:
+        resume_ckpt = _load_resume_checkpoint(str(args.resume_from))
+        model_state = resume_ckpt.get("model_state_dict", resume_ckpt.get("model"))
+        if model_state is None:
+            raise RuntimeError(f"resume checkpoint is missing model weights: {args.resume_from}")
+        model.load_state_dict(model_state)
+        if int(args.resume_optimizer) != 0:
+            optimizer_state = resume_ckpt.get("optimizer_state_dict", resume_ckpt.get("optimizer"))
+            if optimizer_state is not None:
+                opt.load_state_dict(optimizer_state)
+                _optimizer_to_device(opt, device)
+        if int(args.resume_entropy_weight) != 0 and resume_ckpt.get("entropy_weight") is not None:
+            args.ent_coef = float(resume_ckpt["entropy_weight"])
+
     wandb_run = _init_wandb(
         args,
         {
@@ -249,8 +323,10 @@ def main() -> None:
     os.makedirs(args.save_dir, exist_ok=True)
     best_score_per_job = float("-inf")
     train_start_time = time.perf_counter()
+    last_iter = 0
 
     for it in range(1, int(args.total_iters) + 1):
+        last_iter = int(it)
         batch = collect_rollout(
             env,
             model,
@@ -354,38 +430,15 @@ def main() -> None:
                 f"iter={it} eval_mean_reward={score:.3f} "
                 f"eval_mean_reward_per_job={score_per_job:.6f}"
             )
-            model_state = model.state_dict()
-            optimizer_state = opt.state_dict()
-            ckpt_payload = {
-                "checkpoint_format_version": 2,
-                "model": model_state,
-                "model_state_dict": model_state,
-                "optimizer": optimizer_state,
-                "optimizer_state_dict": optimizer_state,
-                "entropy_weight": float(args.ent_coef),
-                "entropy_state": {
-                    "type": "static_ent_coef",
-                    "ent_coef": float(args.ent_coef),
-                    "adaptive": False,
-                },
-                "config": vars(args),
-                "eval_mean_reward": score,
-                "eval_mean_reward_per_job": score_per_job,
-                "iter": it,
-                "training_state": {
-                    "iter": int(it),
-                    "best_score_per_job_before_update": float(best_score_per_job),
-                    "lr": float(args.lr),
-                    "gamma": float(args.gamma),
-                    "gae_lambda": float(args.gae_lambda),
-                    "clip": float(args.clip),
-                    "vf_coef": float(args.vf_coef),
-                    "ent_coef": float(args.ent_coef),
-                    "entropy_weight": float(args.ent_coef),
-                    "reward_time_scale": float(args.reward_time_scale),
-                    "normalize_value_loss": int(args.normalize_value_loss),
-                },
-            }
+            ckpt_payload = _checkpoint_payload(
+                args=args,
+                model=model,
+                opt=opt,
+                iter_idx=int(it),
+                best_score_per_job=float(best_score_per_job),
+                eval_mean_reward=float(score),
+                eval_mean_reward_per_job=float(score_per_job),
+            )
             torch.save(ckpt_payload, os.path.join(args.save_dir, f"checkpoint_{it:04d}.pt"))
             if wandb_run is not None:
                 wandb_run.log(
@@ -413,10 +466,21 @@ def main() -> None:
                     )
                 print(f"iter={it} new_best_per_job={best_score_per_job:.6f} saved={args.save_dir}/best.pt")
 
+    last_payload = _checkpoint_payload(
+        args=args,
+        model=model,
+        opt=opt,
+        iter_idx=int(last_iter),
+        best_score_per_job=float(best_score_per_job),
+        eval_mean_reward=float("nan"),
+        eval_mean_reward_per_job=float("nan"),
+    )
+    torch.save(last_payload, os.path.join(args.save_dir, "last.pt"))
     env.close()
     if wandb_run is not None:
         wandb_run.summary["eval/best_mean_reward_per_job"] = float(best_score_per_job)
         wandb_run.summary["checkpoint/save_dir"] = str(args.save_dir)
+        wandb_run.summary["checkpoint/last_path"] = str(os.path.join(args.save_dir, "last.pt"))
         wandb_run.finish()
     print(f"done. checkpoints in: {args.save_dir}")
 
